@@ -61,6 +61,7 @@ FocusScope {
                                 || (!!confirmLoader.item && confirmLoader.item.visible)
                                 || (!!clashLoader.item && clashLoader.item.visible)
                                 || (!!formatLoader.item && formatLoader.item.visible)
+                                || (!!openWithLoader.item && openWithLoader.item.visible)
                                 || backend.mounter.asking
     function showFileMenu(item, folder, anchor, at) {
         fileMenuLoader.active = true
@@ -77,6 +78,11 @@ FocusScope {
     function openFormat(disk) {
         formatLoader.active = true
         formatLoader.item.open(disk)
+    }
+    // Other Application… in an item's Open With menu.
+    function openOpenWith(path, mime) {
+        openWithLoader.active = true
+        openWithLoader.item.open(path, mime)
     }
     // Keys for the pane as a whole (undo, a new window, typing a path) work
     // wherever the keyboard is; keys for its files only while the files
@@ -401,6 +407,7 @@ FocusScope {
         function onEmptyTrashRequested() { pane.emptyTrash() }
         function onPinRequested(path) { pane.togglePin(path) }
         function onBurnRequested(path, drive) { pane.confirmBurn(path, drive) }
+        function onOpenWithRequested(path, mime) { pane.openOpenWith(path, mime) }
     }
 
     ColumnLayout {
@@ -621,6 +628,18 @@ FocusScope {
     Connections {
         target: formatLoader.item
         function onVisibleChanged() { if (!formatLoader.item.visible) pane.focusView() }
+    }
+
+    Loader {
+        id: openWithLoader
+        anchors.fill: parent
+        active: false
+        visible: active
+        source: "OpenWithDialog.qml"
+    }
+    Connections {
+        target: openWithLoader.item
+        function onVisibleChanged() { if (!openWithLoader.item.visible) pane.focusView() }
     }
 
     Loader {

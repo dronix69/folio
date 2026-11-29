@@ -19,6 +19,7 @@
 #include <QUrl>
 #include <QTimer>
 #include <QtConcurrent>
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -2093,6 +2094,8 @@ struct AppCache {
     bool hasEditorName = false;
     QHash<QString, QString> defaultNames;
     QHash<QString, QVariantList> appsByMime;
+    QVariantList allApps;
+    bool hasAllApps = false;
 };
 
 static quint64 s_appCacheEpoch = 0;
@@ -2139,6 +2142,8 @@ static AppCache &appCache() {
         cache.hasEditorName = false;
         cache.defaultNames.clear();
         cache.appsByMime.clear();
+        cache.allApps.clear();
+        cache.hasAllApps = false;
     }
     return cache;
 }
@@ -2258,6 +2263,41 @@ QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) con
     apps = foldHandlerRepeats(apps);
     cache.appsByMime.insert(mime, apps);
     return apps;
+}
+
+QVariantList FileOps::allApps() const {
+    AppCache &cache = appCache();
+    if (cache.hasAllApps)
+        return cache.allApps;
+    QVariantList apps;
+    QSet<QString> ids;
+    GList *all = g_app_info_get_all();
+    for (GList *l = all; l; l = l->next) {
+        auto *info = G_APP_INFO(l->data);
+        // An app that takes a file or a URL: a calculator has nothing to do
+        // with either. %u and %U are URIs to GIO, so an app that only names
+        // those (a browser, say) is offered too. Hidden apps are left out:
+        // they stand for another, like Omarchy's editor handler, which its
+        // type's apps already name.
+        if (!g_app_info_should_show(info))
+            continue;
+        if (!g_app_info_supports_files(info) && !g_app_info_supports_uris(info))
+            continue;
+        const QString id = QString::fromUtf8(g_app_info_get_id(info));
+        // The same app is found in both /usr and ~/.local, and some ship
+        // twice under one name.
+        if (id.isEmpty() || ids.contains(id))
+            continue;
+        ids.insert(id);
+        apps << QVariantMap{{"id", id}, {"name", appName(info)}};
+    }
+    g_list_free_full(all, g_object_unref);
+    std::sort(apps.begin(), apps.end(), [](const QVariant &a, const QVariant &b) {
+        return QString::localeAwareCompare(a.toMap().value("name").toString(), b.toMap().value("name").toString()) < 0;
+    });
+    cache.allApps = apps;
+    cache.hasAllApps = true;
+    return cache.allApps;
 }
 
 void FileOps::openWith(const QString &path, const QString &appId) {

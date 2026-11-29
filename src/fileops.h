@@ -158,6 +158,9 @@ public:
     // {id, name, isDefault}, the default first. When `knownMime` is given,
     // uses it directly without opening the file on the UI thread.
     Q_INVOKABLE QVariantList appsFor(const QString &path, const QString &knownMime = {}) const;
+    // Every app that shows in a launcher and takes files: {id, name}, by
+    // name. For opening a file in an app the type's own apps don't cover.
+    Q_INVOKABLE QVariantList allApps() const;
     Q_INVOKABLE void openWith(const QString &path, const QString &appId);
     // Makes the app what the file's type opens with from now on.
     Q_INVOKABLE void setDefaultApp(const QString &path, const QString &appId);

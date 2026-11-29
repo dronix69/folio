@@ -6000,6 +6000,193 @@ private slots:
         QCOMPARE(around("notes.txt", "text/plain"), QStringList({"Make Executable", "Copy Git Link", "Copy To"}));
     }
 
+    void openWithDialogPicksAnyAppAndNarrowsByTyping()
+    {
+        // Other Application… offers every app that takes a file, not only
+        // those claiming the type: the type's own come first, the default on
+        // top, and typing narrows the list to the one being looked for.
+        QTemporaryDir dir;
+        Theme theme(dir.filePath("theme"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", ""}});
+        // What the machine has: the type's own app, and two that don't claim
+        // it but take a file all the same.
+        const QJSValue ops = engine.evaluate(R"(
+            (() => {
+                const opened = []
+                return {
+                    opened,
+                    appsFor: (path, mime) => [{ id: "editor", name: "Zebra", isDefault: true }],
+                    allApps: () => [{ id: "editor", name: "Zebra" }, { id: "alpha", name: "Alpha" },
+                                    { id: "viewer", name: "Viewer" }],
+                    openWith: (path, id) => opened.push([path, id])
+                }
+            })()
+        )");
+        engine.rootContext()->setContextProperty("fileOps", QVariant::fromValue(ops));
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 640; height: 800; visible: true
+                Loader { objectName: "dialog"; anchors.fill: parent; source: "qrc:/FolioUI/OpenWithDialog.qml" }
+            }
+        )", QUrl("file:///OpenWithDialogTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowFocused(window));
+        auto *loader = window->findChild<QQuickItem *>("dialog");
+        QVERIFY(loader);
+        QQuickItem *dialog = loader->property("item").value<QQuickItem *>();
+        QVERIFY(dialog);
+
+        const QString path = dir.filePath("report.notes");
+        const auto open = [&] {
+            QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, path), Q_ARG(QVariant, QString("text/plain"))));
+        };
+        const auto names = [&] {
+            QStringList shown;
+            for (const QVariant &app : dialog->property("shown").toList())
+                shown << app.toMap().value("name").toString();
+            return shown;
+        };
+        const auto choose = [&] {
+            QVERIFY(QMetaObject::invokeMethod(dialog, "choose"));
+        };
+        const QJSValue opened = ops.property("opened");
+        const auto lastOpened = [&] {
+            const QJSValue call = opened.property(opened.property("length").toInt() - 1);
+            return QStringList{call.property(0).toString(), call.property(1).toString()};
+        };
+
+        // Everything installed is there, the type's app first and the default
+        // on top, and Enter takes the default as Open does.
+        open();
+        QCOMPARE(names(), QStringList({"Zebra", "Alpha", "Viewer"}));
+        choose();
+        QCOMPARE(lastOpened(), QStringList({path, "editor"}));
+        QVERIFY(dialog->property("path").toString().isEmpty());
+
+        // An app that doesn't claim the type is found by typing its name, and
+        // the next dialog starts with no query left over.
+        open();
+        dialog->setProperty("query", "view");
+        QCOMPARE(names(), QStringList({"Viewer"}));
+        choose();
+        QCOMPARE(lastOpened(), QStringList({path, "viewer"}));
+
+        // Nothing matches, nothing opens.
+        open();
+        QCOMPARE(names(), QStringList({"Zebra", "Alpha", "Viewer"}));
+        dialog->setProperty("query", "nothing");
+        QVERIFY(names().isEmpty());
+        choose();
+        QCOMPARE(opened.property("length").toInt(), 2);
+
+        // Tab moves the keyboard to the buttons, as in every dialog, rather
+        // than picking the next app; Shift+Tab brings it back to the field.
+        open();
+        QQuickItem *field = window->activeFocusItem();
+        QVERIFY(field);
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(dialog->property("current").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(window->activeFocusItem()->property("text").toString(), QString("Cancel"));
+        QCOMPARE(dialog->property("current").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(window->activeFocusItem(), field);
+    }
+
+    void fileMenuOffersOtherAppsForFilesAndFolders()
+    {
+        // Open With is on a folder's menu as it is on a file's, so a project
+        // opens in an editor from the folder itself, and the submenu ends
+        // with Other Application… even when no app claims the type.
+        QTemporaryDir dir;
+        Theme theme(dir.filePath("theme"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", ""}});
+        const QJSValue fileOps = engine.evaluate(R"(({
+            inTrash: () => false, appsFor: () => [], undoName: "",
+            canPaste: false, shiftHeld: () => false, canBurn: () => false,
+            burnTargets: () => [], canSetExecutable: () => false, executable: () => false,
+            canExtract: () => false, openWith: () => {}, defaultAppName: () => "", open: () => {}
+        }))");
+        const QJSValue backend = engine.evaluate("({ folder: { showHidden: false } })");
+        const QJSValue plugins = engine.evaluate("({ actionsFor: () => [] })");
+        const QJSValue places = engine.evaluate("({ isPinned: () => false, hiddenFromHome: () => false })");
+        engine.rootContext()->setContextProperty("fileOps", QVariant::fromValue(fileOps));
+        engine.rootContext()->setContextProperty("backend", QVariant::fromValue(backend));
+        engine.rootContext()->setContextProperty("plugins", QVariant::fromValue(plugins));
+        engine.rootContext()->setContextProperty("places", QVariant::fromValue(places));
+        engine.rootContext()->setContextProperty("chooser", static_cast<QObject *>(nullptr));
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            Window {
+                width: 800; height: 600; visible: true
+                property var asked: []
+                FileMenu { id: menu }
+                Connections {
+                    target: menu
+                    function onOpenWithRequested(path, mime) { asked = [path, mime] }
+                }
+                function other(target) {
+                    menu.show(target, target.path.replace(/\/[^\/]*$/, ''))
+                    let found = null
+                    for (let i = 0; i < menu.count; ++i) {
+                        const entry = menu.itemAt(i)
+                        if (entry && entry.subMenu && entry.subMenu.title === "Open With") {
+                            found = { shown: entry.shown, items: [] }
+                            for (let j = 0; j < entry.subMenu.count; ++j)
+                                found.items.push(entry.subMenu.itemAt(j).text || "")
+                            if (target.trigger)
+                                for (let j = 0; j < entry.subMenu.count; ++j)
+                                    if (entry.subMenu.itemAt(j).text === "Other Application…")
+                                        entry.subMenu.itemAt(j).triggered()
+                        }
+                    }
+                    menu.close()
+                    return found
+                }
+            }
+        )", QUrl::fromLocalFile(sourceFolder() + "/FileMenuOpenWithTest.qml"));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        const auto other = [&](const QString &path, bool isDir, const QString &mime, bool trigger) {
+            QVariant found;
+            const QVariant target = QVariantMap{{"path", path}, {"name", QFileInfo(path).fileName()},
+                                                {"isDir", isDir}, {"mime", mime}, {"trigger", trigger}};
+            QMetaObject::invokeMethod(root.get(), "other", Q_RETURN_ARG(QVariant, found), Q_ARG(QVariant, target));
+            return found.toMap();
+        };
+
+        struct Case { const char *path; bool isDir; const char *mime; };
+        for (const Case &c : {Case{"/home/x/notes.txt", false, "text/plain"},
+                               Case{"/home/x/project", true, "inode/directory"}}) {
+            const QVariantMap found = other(c.path, c.isDir, c.mime, false);
+            QVERIFY2(found.value("shown").toBool(), c.path);
+            QVERIFY2(found.value("items").toStringList().contains("Other Application…"),
+                     qPrintable(found.value("items").toStringList().join(", ")));
+        }
+
+        // The folder's own type goes with it, so the dialog can ask for the
+        // apps that claim one before the rest.
+        other("/home/x/project", true, "inode/directory", true);
+        const QVariantList asked = root->property("asked").toList();
+        QCOMPARE(asked.value(0).toString(), QString("/home/x/project"));
+        QCOMPARE(asked.value(1).toString(), QString("inode/directory"));
+    }
+
     void pluginDetailsAreAskedForOnceAndKept()
     {
         QTemporaryDir folder, files;
