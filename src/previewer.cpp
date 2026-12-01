@@ -2,6 +2,7 @@
 
 #include "fileops.h"
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -25,7 +26,7 @@ Previewer::~Previewer() {
     *m_reading = 0;
 }
 
-QString Previewer::viewerFor(const QString &mime, bool isDir) {
+QString Previewer::viewerFor(const QString &mime, bool isDir, const QString &extension) {
     if (isDir)
         return "folder";
     if (mime == "application/pdf")
@@ -54,15 +55,24 @@ QString Previewer::viewerFor(const QString &mime, bool isDir) {
         return "archive";
     if (mime == "text/markdown")
         return "markdown";
-    if (FolderModel::kindForMime(mime) == "text")
+    if (readsAsText(FolderModel::kindForMime(mime, extension), mime))
         return "text";
     return "other";
 }
 
+bool Previewer::readsAsText(const QString &kind, const QString &mime) {
+    return kind == "text" || kind == "code" || mime == "text/csv" || mime == "text/tab-separated-values";
+}
+
 bool Previewer::listsArchive(const QString &mime) {
-    // Whatever Folio calls an archive (every compressed tar among them),
-    // but a lone compressed file (notes.txt.gz), which bsdtar can't list.
-    static const QStringList single{"application/gzip", "application/x-xz", "application/zstd"};
+    // Whatever Folio calls an archive (every compressed tar among them) and
+    // ISO 9660 images, but not a lone compressed file (notes.txt.gz), which
+    // bsdtar can't list.
+    static const QStringList single{"application/gzip", "application/x-xz", "application/x-bzip2",
+                                    "application/zstd", "application/x-lz4", "application/x-lzip",
+                                    "application/x-lzma"};
+    if (mime == "application/x-iso9660-image" || mime == "application/x-cd-image" || mime == "application/vnd.efi.iso")
+        return true;
     return FolderModel::kindForMime(mime) == "archive" && !single.contains(mime);
 }
 
@@ -85,7 +95,7 @@ static QString unescaped(QByteArrayView line) {
     return QString::fromUtf8(name);
 }
 
-QString Previewer::archiveNames(const QString &path, int shown) {
+QString Previewer::archiveNames(const QString &path, int shown, bool *ok) {
     QProcess bsdtar;
     // UTF-8 names print as they are, whatever Folio's language.
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
@@ -128,7 +138,10 @@ QString Previewer::archiveNames(const QString &path, int shown) {
     const bool listed = full || (done && bsdtar.exitStatus() == QProcess::NormalExit && bsdtar.exitCode() == 0);
     bsdtar.kill();
     bsdtar.waitForFinished(1000);
-    return listed && !names.isEmpty() ? names.join('\n') : tr("Couldn't list this archive.");
+    const bool succeeded = listed && !names.isEmpty();
+    if (ok)
+        *ok = succeeded;
+    return succeeded ? names.join('\n') : tr("Couldn't list this archive.");
 }
 
 QString Previewer::readText(const QString &path, qint64 limit) {
@@ -258,6 +271,22 @@ void Previewer::relist() {
     }));
 }
 
+static bool isInvalidLink(const FolderModel::Entry &entry) {
+    return entry.mime == "inode/symlink" || entry.kind == "broken"
+           || entry.kind == "loop" || entry.kind == "unreadable";
+}
+
+bool Previewer::canPreview(const QString &path) {
+    if (path.isEmpty())
+        return false;
+    const QFileInfo info(path);
+    return info.exists() || info.isSymLink();
+}
+
+QString Previewer::home() const {
+    return QDir::homePath();
+}
+
 QVariantMap Previewer::item() const {
     if (m_index < 0 || m_index >= m_entries.size())
         return {};
@@ -266,9 +295,16 @@ QVariantMap Previewer::item() const {
     const FolderModel::Entry &e = m_entries.at(m_index);
     QVariantMap map = FolderModel::toMap(e);
     map.insert("peek", e.peek);
+    map.insert("invalidLink", isInvalidLink(e));
+    if (!m_linkTarget.isEmpty())
+        map.insert("linkTarget", m_linkTarget);
     if (!m_readType.isEmpty()) {
         map.insert("mime", m_readType);
-        map.insert("kind", FolderModel::kindForMime(m_readType));
+        const QString readKind = FolderModel::kindForMime(m_readType, e.isDir ? QString() : e.extension);
+        // Keep a specific extension-derived kind (e.g. .zig -> "code") when
+        // content sniffing only yields a generic kind ("text" or "other").
+        if (e.kind == "other" || e.kind == "text" || (readKind != "other" && readKind != "text"))
+            map.insert("kind", readKind);
     }
     return map;
 }
@@ -343,22 +379,23 @@ void Previewer::report(const QString &line) {
 }
 
 void Previewer::open() {
-    if (m_index >= 0) {
-        // The same lookup as opening from the folder: the type's default
-        // app, or its parent type's.
-        if (const QString problem = m_opener(m_entries.at(m_index).path); !problem.isEmpty())
-            qWarning("%s", qPrintable(problem));
-        else
-            emit opened();
-    }
+    if (m_index < 0 || m_index >= m_entries.size() || isInvalidLink(m_entries.at(m_index)))
+        return;
+    // The same lookup as opening from the folder: the type's default
+    // app, or its parent type's.
+    if (const QString problem = m_opener(m_entries.at(m_index).path); !problem.isEmpty())
+        qWarning("%s", qPrintable(problem));
+    else
+        emit opened();
 }
 
 void Previewer::setIndex(int index, bool report) {
     m_index = index;
     const FolderModel::Entry e = m_entries.at(index);
-    m_viewer = viewerFor(e.mime, e.isDir);
+    m_viewer = viewerFor(e.mime, e.isDir, e.extension);
     m_text.clear();
     m_readType.clear();
+    m_linkTarget = isInvalidLink(e) ? QFileInfo(e.path).readSymLink() : QString();
     m_readingText = false;
 
     // A folder's count and first pictures, a text's opening part and an
@@ -383,7 +420,7 @@ void Previewer::setIndex(int index, bool report) {
             else
                 m_entries[m_index] = entry;
             m_text = read;
-            m_viewer = viewerFor(entry.mime, entry.isDir);
+            m_viewer = viewerFor(entry.mime, entry.isDir, entry.extension);
             m_readingText = false;
             // A ".txt" that turns out to be binary is shown as a plain file.
             if ((m_viewer == "text" || m_viewer == "markdown") && m_text.isEmpty() && entry.size > 0)
@@ -398,7 +435,7 @@ void Previewer::setIndex(int index, bool report) {
             if (count)
                 FolderModel::summarize(entry, showHidden);
             entry.mime = FolderModel::typeByContent(entry.path, entry.mime);
-            const QString viewer = viewerFor(entry.mime, entry.isDir);
+            const QString viewer = viewerFor(entry.mime, entry.isDir, entry.extension);
             const QString read = viewer == "archive" ? archiveNames(entry.path)
                                : viewer == "text" || viewer == "markdown" ? readText(entry.path) : QString();
             return qMakePair(entry, viewer == "markdown" ? markdownOpening(read) : read);

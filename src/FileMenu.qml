@@ -36,7 +36,12 @@ FolioMenu {
     // onFolder beside the folder property never updated.
     readonly property bool forItem: !!target && target.path !== undefined
     readonly property bool forFolder: forItem && target.isDir === true
-    readonly property var apps: forItem && forFiles ? fileOps.appsFor(target.path, target.mime || "") : []
+    // The item's type and its apps, resolved as the menu opens rather than on
+    // a live binding to backend.details (so a closed menu never re-runs when
+    // later selections change backend.details, and never falls back to
+    // synchronous content sniffing on the UI thread).
+    property string targetMime: ""
+    property var apps: []
     // Opening an archive extracts it (as Backend::open does), so Open says
     // Extract; a file chooser picks it instead, and a plugin opens its own.
     readonly property bool extractsOnOpen: forItem && forFiles && !forFolder && !chooser && fileOps.canExtract([target.path])
@@ -46,10 +51,10 @@ FolioMenu {
     // when no app claims the type.
     readonly property bool canOpenWith: forItem && forFiles
     // A selected item in the folder being shown stands for the whole
-    // selection, so Copy, Compress or Delete act on all of it.
-    readonly property bool forSelection: forItem && target.selected === true && backend.folder.selectedCount > 1
-                                         && backend.folder.indexOfPath(target.path) >= 0
-    readonly property var paths: !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
+    // selection, so Copy, Compress or Delete act on all of it. Computed as
+    // the menu opens rather than on a binding to a stale item snapshot.
+    property bool forSelection: false
+    property var paths: []
     // One disk image, and the drives it could be burned to, asked of udisks
     // as the menu opens rather than on every binding.
     property bool canBurn: false
@@ -66,6 +71,13 @@ FolioMenu {
     function show(clicked, where, near, at) {
         target = clicked
         folder = where
+        targetMime = !forItem ? ""
+                   : (backend.details.path === target.path && backend.details.mime)
+                     || target.mime || (forFolder ? "inode/directory" : "application/octet-stream")
+        apps = forItem && forFiles ? fileOps.appsFor(target.path, targetMime) : []
+        forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
+                       && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
+        paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
         shifted = fileOps.shiftHeld()
         // Not in the trash, where the menu is about getting things back.
         actions = forItem && forFiles && !trashView ? plugins.actionsFor(paths) : []
@@ -87,17 +99,7 @@ FolioMenu {
                             : entry.subMenu === burnMenu ? canBurn
                             : entry.subMenu === openWithMenu ? canOpenWith : true
         }
-        // The menu's own `mirrored` is only set once it's open.
-        const rtl = Qt.application.layoutDirection === Qt.RightToLeft
-        if (near) {
-            const x = Math.min(near.width / 2, 120)
-            popup(near, rtl ? near.width - x - width : x, near.height / 2)
-        } else if (at) {
-            const p = parent.mapFromItem(null, at.x, at.y)
-            popup(rtl ? p.x - width : p.x, p.y)
-        } else {
-            popup()
-        }
+        openAt(near, at)
     }
 
     // Names the change it undoes ("Undo Rename"), whichever window made it.
@@ -121,9 +123,9 @@ FolioMenu {
         onTriggered: fileMenu.emptyTrashRequested()
     }
     FolioMenuItem {
-        shown: fileMenu.forItem
+        shown: fileMenu.forItem && fileMenu.targetMime !== "inode/symlink"
         // Names the app it opens in: "Open with Plain".
-        readonly property string app: fileMenu.forItem && !fileMenu.forFolder ? fileOps.defaultAppName(fileMenu.target.mime || "") : ""
+        readonly property string app: fileMenu.forItem && !fileMenu.forFolder ? fileOps.defaultAppName(fileMenu.targetMime) : ""
         //: %1 is the name of the app the file opens in, like "Plain".
         text: fileMenu.forFolder ? qsTr("Open Folder") : fileMenu.extractsOnOpen ? qsTr("Extract")
               : app ? qsTr("Open With %1").arg(app) : qsTr("Open")
@@ -147,7 +149,7 @@ FolioMenu {
         MenuLine { shown: fileMenu.apps.length > 0 }
         FolioMenuItem {
             text: qsTr("Other Application…")
-            onTriggered: fileMenu.openWithRequested(fileMenu.target.path, fileMenu.target.mime || "")
+            onTriggered: fileMenu.openWithRequested(fileMenu.target.path, fileMenu.targetMime)
         }
     }
     FolioMenuItem {

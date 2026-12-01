@@ -32,7 +32,8 @@ Rectangle {
         target.navigate(path)
     }
     property int cursor: 0
-    // The pane the sidebar acts on: the one used last.
+    // The pane the sidebar acts on, the one used last, and its backend.
+    property var pane
     property var target: backend
 
     // Something is being dragged over the sidebar (anywhere on it, rows
@@ -84,8 +85,9 @@ Rectangle {
         const y = item.mapToItem(column, 0, 0).y
         if (y < flick.contentY)
             flick.contentY = Math.max(0, y - 20)
-        else if (y + item.height > flick.contentY + flick.height)
-            flick.contentY = y + item.height - flick.height + 20
+        // Going down, the row stops clear of the fade at the foot.
+        else if (column.y + y + item.height > flick.contentY + flick.height - fade.height)
+            flick.contentY = column.y + y + item.height - flick.height + fade.height
     }
 
     Keys.onUpPressed: cursor = Math.max(0, cursor - 1)
@@ -121,13 +123,13 @@ Rectangle {
     Keys.onShortcutOverride: (event) => event.accepted = menuKey(event) && (keyedDrive !== null || keyedPlace !== null)
     // Return has its own handler, which Keys calls before this one.
     Keys.onPressed: (event) => event.accepted = openDriveMenu(event)
-    function showPlaceMenu(row, isPinned, near) {
+    function showPlaceMenu(row, isPinned, near, at) {
         placeMenuLoader.active = true
-        placeMenuLoader.item.show(row, isPinned, near)
+        placeMenuLoader.item.show(row, isPinned, near, at)
     }
-    function showDriveMenu(row, near) {
+    function showDriveMenu(row, near, at) {
         driveMenuLoader.active = true
-        driveMenuLoader.item.show(row, near)
+        driveMenuLoader.item.show(row, near, at)
     }
     function openDriveMenu(event) {
         if (!menuKey(event))
@@ -206,6 +208,8 @@ Rectangle {
         property string dropPath
         property bool dropTrashes: false
         readonly property bool dropHover: rowDrop.containsDrag
+        // Its highlight for the drag, which blinks before the row springs open.
+        readonly property bool dropLit: dropHover && spring.lit
         property string status
         property color statusColor
         // A quiet second line under the name, for what's too long to sit
@@ -229,9 +233,9 @@ Rectangle {
 
         background: Rectangle {
             radius: Math.min(4, theme.radius)
-            color: row.active || row.dropHover ? Qt.alpha(theme.accent, 0.16)
+            color: row.active || row.dropLit ? Qt.alpha(theme.accent, 0.16)
                  : row.hovered && row.enabled ? Qt.alpha(theme.foreground, 0.06) : "transparent"
-            border.width: row.dropHover ? 2 : row.keyed ? 1 : 0
+            border.width: row.dropLit ? 2 : row.keyed ? 1 : 0
             border.color: theme.accent
         }
 
@@ -249,6 +253,8 @@ Rectangle {
                 }
                 drop.accept(Qt.MoveAction)
             }
+            // The trash only takes what's dropped on it.
+            SpringOpen { id: spring; held: rowDrop.containsDrag && !row.dropTrashes; onOpened: row.clicked() }
         }
         contentItem: RowLayout {
             spacing: 14
@@ -301,10 +307,37 @@ Rectangle {
         keys: ["text/uri-list"]
     }
 
+    // Once there's a pane for them to act on.
+    Loader {
+        id: viewButtons
+        active: !!sidebar.pane
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 12
+        sourceComponent: ViewButtons { pane: sidebar.pane }
+    }
+
+    // Rows scrolling off the bottom fade out above the buttons.
+    Rectangle {
+        id: fade
+        z: 1
+        anchors.left: flick.left
+        anchors.right: flick.right
+        anchors.bottom: flick.bottom
+        height: 28
+        gradient: Gradient {
+            GradientStop { position: 0; color: Qt.alpha(sidebar.color, 0) }
+            GradientStop { position: 1; color: sidebar.color }
+        }
+    }
+
     Flickable {
         id: flick
         anchors.fill: parent
-        contentHeight: column.implicitHeight + 20
+        // A long sidebar scrolls to just above the buttons at its foot,
+        // with room under the last row for the fade there.
+        anchors.bottomMargin: Math.round(26 * theme.textScale) + 24
+        contentHeight: column.implicitHeight + 20 + fade.height
         clip: true
         boundsBehavior: Flickable.StopAtBounds
 
@@ -342,7 +375,7 @@ Rectangle {
                     onClicked: sidebar.go(modelData.path)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: sidebar.showPlaceMenu(homeRow.modelData, false, null)
+                        onTapped: (point) => sidebar.showPlaceMenu(homeRow.modelData, false, null, point.scenePosition)
                     }
                 }
             }
@@ -372,7 +405,7 @@ Rectangle {
                     endPadding: unpin.visible ? unpin.implicitWidth + 6 : 14
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: sidebar.showPlaceMenu(pinRow.modelData, true, null)
+                        onTapped: (point) => sidebar.showPlaceMenu(pinRow.modelData, true, null, point.scenePosition)
                     }
                     IconButton {
                         id: unpin
@@ -460,7 +493,7 @@ Rectangle {
                     }
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: sidebar.showDriveMenu(driveRow.modelData, null)
+                        onTapped: (point) => sidebar.showDriveMenu(driveRow.modelData, null, point.scenePosition)
                     }
                     IconButton {
                         id: eject

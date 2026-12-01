@@ -106,7 +106,8 @@ bool FolderModel::sameListing(const QVector<Entry> &a, const QVector<Entry> &b) 
         // Name, subtitle, icon and details too: a plugin's item keeps its
         // path (its id) when they change.
         if (a[i].path != b[i].path || a[i].size != b[i].size || a[i].modified != b[i].modified
-            || a[i].isDir != b[i].isDir || a[i].name != b[i].name || a[i].extension != b[i].extension
+            || a[i].isDir != b[i].isDir || a[i].kind != b[i].kind || a[i].mime != b[i].mime
+            || a[i].name != b[i].name || a[i].extension != b[i].extension
             || a[i].icon != b[i].icon || a[i].details != b[i].details || a[i].depth != b[i].depth)
             return false;
     return true;
@@ -264,6 +265,7 @@ void FolderModel::setPath(const QString &path) {
         ++m_generation;
         *m_latest = m_generation;
         setLoading(false);
+        setError({});
         clearEntries();
         return;
     }
@@ -382,13 +384,10 @@ struct SpecialGlobs {
                 const QByteArray raw = file.readLine().trimmed();
                 if (raw.isEmpty() || raw.startsWith('#'))
                     continue;
-                const qsizetype c1 = raw.indexOf(':');
-                const qsizetype c2 = c1 >= 0 ? raw.indexOf(':', c1 + 1) : -1;
-                if (c2 < 0)
+                const QList<QByteArray> fields = raw.split(':');
+                if (fields.size() < 3)
                     continue;
-                const qsizetype c3 = raw.indexOf(':', c2 + 1);
-                const QString pattern = QString::fromUtf8(
-                    c3 >= 0 ? raw.mid(c2 + 1, c3 - c2 - 1) : raw.mid(c2 + 1));
+                const QString pattern = QString::fromUtf8(fields.at(2));
                 if (pattern.isEmpty())
                     continue;
                 // Simple *.ext pattern (single dot, no extra wildcards).
@@ -468,7 +467,7 @@ std::pair<QString, QString> mimeAndKindForName(const QString &name, const QMimeD
         if (const auto it = extCache.constFind(ext); it != extCache.cend())
             return *it;
         const QString mime = mimes.mimeTypeForFile(QLatin1String("x.") + ext, QMimeDatabase::MatchExtension).name();
-        const QString kind = FolderModel::kindForMime(mime);
+        const QString kind = FolderModel::kindForMime(mime, ext);
         const std::pair<QString, QString> result{mime, kind};
         if (extCache.size() > 4096)
             extCache.clear();
@@ -476,16 +475,25 @@ std::pair<QString, QString> mimeAndKindForName(const QString &name, const QMimeD
         return result;
     }
     const QString mime = mimes.mimeTypeForFile(name, QMimeDatabase::MatchExtension).name();
-    return {mime, FolderModel::kindForMime(mime)};
+    return {mime, FolderModel::kindForMime(mime, ext)};
+}
+
+bool statEntry(int dfd, const char *name, struct stat *st, int *linkError) {
+    *linkError = 0;
+    if (::fstatat(dfd, name, st, 0) == 0)
+        return true;
+    *linkError = errno;
+    return ::fstatat(dfd, name, st, AT_SYMLINK_NOFOLLOW) == 0;
 }
 
 FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, const struct stat *st,
-                                 const QMimeDatabase &mimes) {
+                                 const QMimeDatabase &mimes, int linkError = 0) {
     FolderModel::Entry e;
     e.name = name;
     e.path = fullPath;
+    const bool brokenLink = st && S_ISLNK(st->st_mode);
     e.isDir = st && S_ISDIR(st->st_mode);
-    e.size = (!st || e.isDir) ? 0 : qint64(st->st_size);
+    e.size = brokenLink ? -1 : (!st || e.isDir) ? 0 : qint64(st->st_size);
     if (st)
         e.modified = QDateTime::fromMSecsSinceEpoch(qint64(st->st_mtim.tv_sec) * 1000LL
                                                     + qint64(st->st_mtim.tv_nsec) / 1000000LL,
@@ -493,6 +501,11 @@ FolderModel::Entry entryFromStat(const QString &name, const QString &fullPath, c
     if (e.isDir) {
         e.mime = QStringLiteral("inode/directory");
         e.kind = QStringLiteral("folder");
+    } else if (brokenLink) {
+        e.mime = QStringLiteral("inode/symlink");
+        e.kind = linkError == ELOOP ? QStringLiteral("loop")
+               : (linkError == EACCES || linkError == EPERM) ? QStringLiteral("unreadable")
+               : QStringLiteral("broken");
     } else {
         const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
         const QString ext = dot >= 0 ? name.mid(dot + 1) : QString();
@@ -518,32 +531,224 @@ bool FolderModel::fits(const QStringList &filter, const Entry &entry) {
     return compiled->matches(entry);
 }
 
-QString FolderModel::kindForMime(const QString &mime) {
+static QString kindForExtension(const QString &extension) {
+    const QString ext = extension.toLower();
+    // Extensions that shared-mime-info leaves as application/octet-stream.
+    static const QHash<QString, QString> byExt{
+        {"zig", QStringLiteral("code")},       {"jsx", QStringLiteral("code")},
+        {"vue", QStringLiteral("code")},       {"svelte", QStringLiteral("code")},
+        {"swift", QStringLiteral("code")},     {"bash", QStringLiteral("code")},
+        {"zsh", QStringLiteral("code")},       {"ini", QStringLiteral("code")},
+        {"conf", QStringLiteral("code")},      {"cfg", QStringLiteral("code")},
+        {"env", QStringLiteral("code")},
+        {"sqlite", QStringLiteral("database")},{"db", QStringLiteral("database")},
+        {"accdb", QStringLiteral("database")},
+        {"otf", QStringLiteral("font")},       {"pcf", QStringLiteral("font")},
+        {"vhd", QStringLiteral("disc")},
+    };
+    return byExt.value(ext, QStringLiteral("other"));
+}
+
+QString FolderModel::kindForMime(const QString &mime, const QString &extension) {
     if (mime == "inode/directory") return QStringLiteral("folder");
     if (mime == "application/pdf") return QStringLiteral("pdf");
     if (mime.startsWith("image/")) return QStringLiteral("image");
     if (mime.startsWith("video/")) return QStringLiteral("video");
     if (mime.startsWith("audio/")) return QStringLiteral("audio");
-    if (mime.startsWith("text/")) return QStringLiteral("text");
+    if (mime.startsWith("font/")) return QStringLiteral("font");
+    if (mime == "application/octet-stream" || mime == "application/x-zerosize")
+        return extension.isEmpty() ? QStringLiteral("other") : kindForExtension(extension);
     // Per-thread cache avoids taking QMimeDatabase's global lock on every file
     // in a large folder across concurrent listing threads.
     thread_local QHash<QString, QString> cache;
     if (const auto it = cache.constFind(mime); it != cache.cend())
         return *it;
-    QString kind = QStringLiteral("other");
-    // Anything readable as text (source code, config, JSON, Ruby, ...) is
-    // text, whatever its own type is called.
-    static const QMimeDatabase types;
-    if (types.mimeTypeForName(mime).inherits("text/plain")) {
-        kind = QStringLiteral("text");
+
+    static const QHash<QString, QString> byMime{
+        // Spreadsheets.
+        {"text/csv", QStringLiteral("spreadsheet")},
+        {"text/tab-separated-values", QStringLiteral("spreadsheet")},
+        {"application/vnd.oasis.opendocument.spreadsheet", QStringLiteral("spreadsheet")},
+        {"application/vnd.oasis.opendocument.spreadsheet-flat-xml", QStringLiteral("spreadsheet")},
+        {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", QStringLiteral("spreadsheet")},
+        {"application/vnd.ms-excel", QStringLiteral("spreadsheet")},
+        {"application/vnd.ms-excel.sheet.macroEnabled.12", QStringLiteral("spreadsheet")},
+        {"application/vnd.apple.numbers", QStringLiteral("spreadsheet")},
+        {"application/x-gnumeric", QStringLiteral("spreadsheet")},
+        // Presentations.
+        {"application/vnd.oasis.opendocument.presentation", QStringLiteral("presentation")},
+        {"application/vnd.oasis.opendocument.presentation-flat-xml", QStringLiteral("presentation")},
+        {"application/vnd.openxmlformats-officedocument.presentationml.presentation", QStringLiteral("presentation")},
+        {"application/vnd.ms-powerpoint", QStringLiteral("presentation")},
+        {"application/vnd.ms-powerpoint.presentation.macroEnabled.12", QStringLiteral("presentation")},
+        {"application/vnd.apple.keynote", QStringLiteral("presentation")},
+        // Rich documents and ebooks.
+        {"application/vnd.oasis.opendocument.text", QStringLiteral("document")},
+        {"application/vnd.oasis.opendocument.text-flat-xml", QStringLiteral("document")},
+        {"application/vnd.openxmlformats-officedocument.wordprocessingml.document", QStringLiteral("document")},
+        {"application/msword", QStringLiteral("document")},
+        {"application/vnd.ms-word", QStringLiteral("document")},
+        {"application/rtf", QStringLiteral("document")},
+        {"text/rtf", QStringLiteral("document")},
+        {"application/epub+zip", QStringLiteral("document")},
+        {"application/vnd.apple.pages", QStringLiteral("document")},
+        {"application/x-abiword", QStringLiteral("document")},
+        {"application/x-fictionbook+xml", QStringLiteral("document")},
+        // Fonts.
+        {"application/vnd.ms-fontobject", QStringLiteral("font")},
+        // Databases.
+        {"application/vnd.sqlite3", QStringLiteral("database")},
+        {"application/x-sqlite3", QStringLiteral("database")},
+        {"application/x-sqlite2", QStringLiteral("database")},
+        {"application/vnd.ms-access", QStringLiteral("database")},
+        {"application/x-msaccess", QStringLiteral("database")},
+        {"application/x-dbf", QStringLiteral("database")},
+        {"application/x-lmdb", QStringLiteral("database")},
+        // Installable packages.
+        {"application/vnd.debian.binary-package", QStringLiteral("package")},
+        {"application/x-rpm", QStringLiteral("package")},
+        {"application/vnd.appimage", QStringLiteral("package")},
+        {"application/x-iso9660-appimage", QStringLiteral("package")},
+        {"application/vnd.flatpak", QStringLiteral("package")},
+        {"application/vnd.flatpak.ref", QStringLiteral("package")},
+        {"application/vnd.flatpak.repo", QStringLiteral("package")},
+        {"application/vnd.android.package-archive", QStringLiteral("package")},
+        {"application/x-alpine-package-keeper-package", QStringLiteral("package")},
+        {"application/x-msi", QStringLiteral("package")},
+        {"application/vnd.snap", QStringLiteral("package")},
+        // Optical discs and disk images.
+        {"application/x-iso9660-image", QStringLiteral("disc")},
+        {"application/x-cd-image", QStringLiteral("disc")},
+        {"application/x-raw-disk-image", QStringLiteral("disc")},
+        {"application/vnd.efi.img", QStringLiteral("disc")},
+        {"application/vnd.efi.iso", QStringLiteral("disc")},
+        {"application/x-apple-diskimage", QStringLiteral("disc")},
+        {"application/x-qemu-disk", QStringLiteral("disc")},
+        {"application/x-vmdk-disk", QStringLiteral("disc")},
+        {"application/x-vhdx-disk", QStringLiteral("disc")},
+        {"application/x-vhd-disk", QStringLiteral("disc")},
+        {"application/x-nrg", QStringLiteral("disc")},
+        {"application/x-cue", QStringLiteral("disc")},
+        // Archives (compressed tars are matched by suffix below).
+        {"application/zip", QStringLiteral("archive")},
+        {"application/x-tar", QStringLiteral("archive")},
+        {"application/gzip", QStringLiteral("archive")},
+        {"application/x-xz", QStringLiteral("archive")},
+        {"application/x-bzip2", QStringLiteral("archive")},
+        {"application/zstd", QStringLiteral("archive")},
+        {"application/x-lz4", QStringLiteral("archive")},
+        {"application/x-lzip", QStringLiteral("archive")},
+        {"application/x-lzma", QStringLiteral("archive")},
+        {"application/x-7z-compressed", QStringLiteral("archive")},
+        {"application/vnd.rar", QStringLiteral("archive")},
+        {"application/x-rar", QStringLiteral("archive")},
+        {"application/vnd.ms-cab-compressed", QStringLiteral("archive")},
+        {"application/x-cpio", QStringLiteral("archive")},
+        // Binary executables and shared libraries.
+        {"application/x-executable", QStringLiteral("executable")},
+        {"application/x-pie-executable", QStringLiteral("executable")},
+        {"application/x-sharedlib", QStringLiteral("executable")},
+        {"application/x-ms-dos-executable", QStringLiteral("executable")},
+        {"application/vnd.microsoft.portable-executable", QStringLiteral("executable")},
+        {"application/x-msdownload", QStringLiteral("executable")},
+        {"application/x-dosexec", QStringLiteral("executable")},
+        {"application/x-mach-binary", QStringLiteral("executable")},
+        {"application/x-object", QStringLiteral("executable")},
+        // Binary formats misnamed under text/x-* (Qt implicitly makes all text/* inherit text/plain).
+        {"text/x-devicetree-binary", QStringLiteral("other")},
+        {"text/x-gcode-gx", QStringLiteral("other")},
+        // Plain-text prose under text/x-* (overrides the text/x-* -> code fallback).
+        {"text/x-log", QStringLiteral("text")},
+        {"text/x-readme", QStringLiteral("text")},
+        {"text/x-rst", QStringLiteral("text")},
+        {"text/x-authors", QStringLiteral("text")},
+        {"text/x-changelog", QStringLiteral("text")},
+        {"text/x-copying", QStringLiteral("text")},
+        {"text/x-credits", QStringLiteral("text")},
+        {"text/x-install", QStringLiteral("text")},
+        {"text/x-todo-txt", QStringLiteral("text")},
+        {"text/x-nfo", QStringLiteral("text")},
+        {"text/x-setext", QStringLiteral("text")},
+        {"text/x-txt2tags", QStringLiteral("text")},
+        {"text/x-uri", QStringLiteral("text")},
+        {"text/x-lrc", QStringLiteral("text")},
+        {"text/x-microdvd", QStringLiteral("text")},
+        {"text/x-mpl2", QStringLiteral("text")},
+        {"text/x-mpsub", QStringLiteral("text")},
+        {"text/x-ssa", QStringLiteral("text")},
+        {"text/x-subviewer", QStringLiteral("text")},
+        // Code, scripts, markup and structured config/data.
+        {"text/css", QStringLiteral("code")},
+        {"text/html", QStringLiteral("code")},
+        {"text/javascript", QStringLiteral("code")},
+        {"text/jscript", QStringLiteral("code")},
+        {"text/julia", QStringLiteral("code")},
+        {"text/rust", QStringLiteral("code")},
+        {"text/sgml", QStringLiteral("code")},
+        {"text/slint", QStringLiteral("code")},
+        {"text/tcl", QStringLiteral("code")},
+        {"text/vbscript", QStringLiteral("code")},
+        {"text/vnd.trolltech.linguist", QStringLiteral("code")},
+        {"text/xml", QStringLiteral("code")},
+        {"text/yaml", QStringLiteral("code")},
+        // Scripts whose shared-mime-info entries inherit application/x-executable rather than text/plain.
+        {"text/x-shellscript", QStringLiteral("code")},
+        {"text/x-sh", QStringLiteral("code")},
+        {"text/x-csh", QStringLiteral("code")},
+        {"text/x-awk", QStringLiteral("code")},
+        {"text/x-gawk", QStringLiteral("code")},
+        {"text/x-nawk", QStringLiteral("code")},
+        {"text/x-sed", QStringLiteral("code")},
+        {"text/x-gradle", QStringLiteral("code")},
+        {"application/json", QStringLiteral("code")},
+        {"application/json5", QStringLiteral("code")},
+        {"application/toml", QStringLiteral("code")},
+        {"application/yaml", QStringLiteral("code")},
+        {"application/x-yaml", QStringLiteral("code")},
+        {"application/xml", QStringLiteral("code")},
+        {"application/javascript", QStringLiteral("code")},
+        {"application/x-javascript", QStringLiteral("code")},
+        {"application/ecmascript", QStringLiteral("code")},
+        {"application/typescript", QStringLiteral("code")},
+        {"application/x-shellscript", QStringLiteral("code")},
+        {"application/x-ruby", QStringLiteral("code")},
+        {"application/x-perl", QStringLiteral("code")},
+        {"application/x-php", QStringLiteral("code")},
+        {"application/sql", QStringLiteral("code")},
+        {"application/x-bat", QStringLiteral("code")},
+        {"application/x-powershell", QStringLiteral("code")},
+        {"application/x-fishscript", QStringLiteral("code")},
+        {"application/x-nuscript", QStringLiteral("code")},
+        {"application/x-gdscript", QStringLiteral("code")},
+        {"application/x-godot-shader", QStringLiteral("code")},
+        {"application/vnd.dart", QStringLiteral("code")},
+        {"application/vnd.coffeescript", QStringLiteral("code")},
+        {"application/x-desktop", QStringLiteral("code")},
+        {"application/x-m4", QStringLiteral("code")},
+        {"application/x-asp", QStringLiteral("code")},
+        {"application/xsd", QStringLiteral("code")},
+    };
+
+    QString kind;
+    if (const auto it = byMime.constFind(mime); it != byMime.cend()) {
+        kind = *it;
+    } else if (mime.startsWith("application/font-") || mime.startsWith("application/x-font-")) {
+        kind = QStringLiteral("font");
+    } else if (mime.endsWith("-compressed-tar")) {
+        kind = QStringLiteral("archive");
     } else {
-        static const QStringList archives{"application/zip", "application/x-tar", "application/gzip",
-                                          "application/x-xz", "application/zstd", "application/x-7z-compressed",
-                                          "application/x-compressed-tar", "application/x-zstd-compressed-tar",
-                                          "application/vnd.rar", "application/x-iso9660-image"};
-        // Every compressed tar too: .tar.xz, .tar.bz2, .tar.lz4 and the rest.
-        if (archives.contains(mime) || mime.endsWith("-compressed-tar"))
-            kind = QStringLiteral("archive");
+        // Gate text/x-* and +json/+xml/+yaml on text/plain inheritance so binary
+        // formats like .dtb (text/x-devicetree-binary) or Visio .vsdx stay "other".
+        static const QMimeDatabase types;
+        const bool isPlainText = mime == "text/plain" || types.mimeTypeForName(mime).inherits("text/plain");
+        if (isPlainText && (mime.startsWith("text/x-") || mime.endsWith("+json")
+                            || mime.endsWith("+xml") || mime.endsWith("+yaml"))) {
+            kind = QStringLiteral("code");
+        } else if (isPlainText || (mime.startsWith("text/") && !mime.startsWith("text/x-"))) {
+            kind = QStringLiteral("text");
+        } else {
+            kind = QStringLiteral("other");
+        }
     }
     cache.insert(mime, kind);
     return kind;
@@ -587,10 +792,10 @@ QVector<FolderModel::Entry> FolderModel::list(const QString &path, bool showHidd
             return {};
         }
         struct stat st;
-        const bool ok = ::fstatat(dfd, raw, &st, 0) == 0
-                        || ::fstatat(dfd, raw, &st, AT_SYMLINK_NOFOLLOW) == 0;
+        int linkError = 0;
+        const bool ok = statEntry(dfd, raw, &st, &linkError);
         const QString name = QFile::decodeName(raw);
-        entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes));
+        entries.push_back(entryFromStat(name, prefix + name, ok ? &st : nullptr, mimes, linkError));
     }
     ::closedir(dir);
     sortEntries(entries, sort, locale);
@@ -626,15 +831,23 @@ QString FolderModel::typeByContent(const QString &path, const QString &mime) {
 }
 
 FolderModel::Entry FolderModel::entryFor(const QFileInfo &info, const QMimeDatabase &mimes) {
+    const QString path = info.absoluteFilePath();
+    if (info.isSymLink() && !info.exists()) {
+        const QByteArray encoded = QFile::encodeName(path);
+        struct stat st{};
+        int linkError = 0;
+        const bool ok = statEntry(AT_FDCWD, encoded.constData(), &st, &linkError);
+        return entryFromStat(info.fileName(), path, ok ? &st : nullptr, mimes, linkError);
+    }
     Entry e;
     e.name = info.fileName();
-    e.path = info.absoluteFilePath();
+    e.path = path;
     e.isDir = info.isDir();
     e.size = e.isDir ? 0 : info.size();
     e.modified = info.lastModified();
     e.mime = e.isDir ? QStringLiteral("inode/directory")
                      : mimes.mimeTypeForFile(info, QMimeDatabase::MatchExtension).name();
-    e.kind = kindForMime(e.mime);
+    e.kind = kindForMime(e.mime, e.isDir ? QString() : info.suffix());
     e.extension = e.isDir ? QString() : info.suffix().toUpper();
     return e;
 }
@@ -736,13 +949,12 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
             // Check name match before stating, when we know it's not a dir (or no ext: filter).
             bool statLoaded = false;
             bool lstatLoaded = false;
+            int linkError = 0;
             struct stat st{};
             struct stat lst{};
             const auto loadStat = [&] {
-                if (!statLoaded) {
-                    statLoaded = ::fstatat(dfd, raw, &st, 0) == 0
-                                 || ::fstatat(dfd, raw, &st, AT_SYMLINK_NOFOLLOW) == 0;
-                }
+                if (!statLoaded)
+                    statLoaded = statEntry(dfd, raw, &st, &linkError);
                 return statLoaded;
             };
             const auto loadLstat = [&] {
@@ -764,7 +976,7 @@ QVector<FolderModel::Entry> FolderModel::search(const QString &root, const QStri
                 if (candidate) {
                     const QString fullPath = dirPrefix + name;
                     const bool ok = loadStat();
-                    Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes);
+                    Entry e = entryFromStat(name, fullPath, ok ? &st : nullptr, mimes, linkError);
                     e.name = fullPath.startsWith(rootPrefix) ? fullPath.mid(rootPrefix.size()) : fullPath;
                     // Only what fits a file chooser's filter uses up the limit.
                     if (compiledFilter.matches(e))
@@ -1101,6 +1313,8 @@ void FolderModel::reload() {
         emit loaded();
         if (error.isEmpty())
             remember();
+        else
+            recentListings().remove(cacheKey());
         countFolders(generation);
     });
     watcher->setFuture(QtConcurrent::run(&FolderModel::listingPool(), [path, showHidden, sort, query, items, filter, expanded, latest, generation, locale] {
