@@ -175,6 +175,7 @@
     "one": "Inubos ang Basurahan: isang item ang nabura.",
     "other": "Inubos ang Basurahan: %Ln item ang nabura."
   },
+  "Empty": "Walang laman",
   "Empty Trash": "Ubusin ang Basurahan",
   "Empty Trash…": "Ubusin ang Basurahan…",
   "Empty the trash?": "Ubusin ang Basurahan?",
@@ -204,13 +205,14 @@
   "FAT32 can't have %1 in a drive's name.": "Hindi puwedeng may %1 sa pangalan ng drive ang FAT32.",
   "Files": "Mga File",
   "Files can't be pasted here.": "Hindi mai-paste ang mga file dito.",
+  "First or last item": "Una o huling item",
   "Fit to the window": "Pagkasyahin sa window",
   "Folder": "Folder",
   "Folder · %Ln items": {
     "one": "Folder · isang item",
     "other": "Folder · %Ln item"
   },
-  "Folder · No items": "Folder · Walang item",
+  "Folder · Empty": "Folder · Walang laman",
   "Folders can't be made here.": "Hindi makalikha ng mga folder dito.",
   "Folio can't make that kind of drive.": "Hindi makalikha ang Folio ng ganyang uri ng drive.",
   "For Linux only, keeping Linux's permissions.": "Para sa Linux lang, pinapanatili ang mga pahintulot ng Linux.",
@@ -271,7 +273,6 @@
   "Next or previous sort order": "Susunod o nakaraang ayos",
   "No USB drives or SD cards": "Walang USB drive o SD card",
   "No app is set up to open %1.": "Walang app na nakatakda para buksan ang %1.",
-  "No items": "Walang item",
   "No matches": "Walang tugma",
   "No preview for this type. Press ⏎ to open it.": "Walang preview para sa uring ito. Pindutin ang ⏎ para buksan ito.",
   "Nothing matches “%1”": "Walang tumutugma sa “%1”",

@@ -175,6 +175,7 @@
     "one": "Papierkorb geleert: %Ln Element gelöscht.",
     "other": "Papierkorb geleert: %Ln Elemente gelöscht."
   },
+  "Empty": "Leer",
   "Empty Trash": "Papierkorb leeren",
   "Empty Trash…": "Papierkorb leeren…",
   "Empty the trash?": "Papierkorb leeren?",
@@ -204,13 +205,14 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 erlaubt kein %1 im Laufwerksnamen.",
   "Files": "Dateien",
   "Files can't be pasted here.": "Dateien können hier nicht eingefügt werden.",
+  "First or last item": "Erstes oder letztes Element",
   "Fit to the window": "An Fenster anpassen",
   "Folder": "Ordner",
   "Folder · %Ln items": {
     "one": "Ordner · %Ln Element",
     "other": "Ordner · %Ln Elemente"
   },
-  "Folder · No items": "Ordner · Keine Elemente",
+  "Folder · Empty": "Ordner · Leer",
   "Folders can't be made here.": "Ordner können hier nicht erstellt werden.",
   "Folio can't make that kind of drive.": "Folio kann diese Art von Laufwerk nicht erstellen.",
   "For Linux only, keeping Linux's permissions.": "Nur für Linux, Linux-Berechtigungen bleiben erhalten.",
@@ -271,7 +273,6 @@
   "Next or previous sort order": "Nächste oder vorherige Sortierung",
   "No USB drives or SD cards": "Keine USB-Laufwerke oder SD-Karten",
   "No app is set up to open %1.": "Keine App ist zum Öffnen von %1 eingerichtet.",
-  "No items": "Keine Elemente",
   "No matches": "Keine Treffer",
   "No preview for this type. Press ⏎ to open it.": "Keine Vorschau für diesen Typ. Zum Öffnen ⏎ drücken.",
   "Nothing matches “%1”": "Keine Treffer für „%1“",

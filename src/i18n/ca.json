@@ -185,6 +185,7 @@
     "many": "S'ha buidat la paperera: s'han eliminat %Ln elements.",
     "other": "S'ha buidat la paperera: s'han eliminat %Ln elements."
   },
+  "Empty": "Buit",
   "Empty Trash": "Buida la paperera",
   "Empty Trash…": "Buida la paperera…",
   "Empty the trash?": "Buida la paperera?",
@@ -218,6 +219,7 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 no permet %1 en el nom d'una unitat.",
   "Files": "Fitxers",
   "Files can't be pasted here.": "No es poden enganxar fitxers aquí.",
+  "First or last item": "Primer o darrer element",
   "Fit to the window": "Ajusta a la finestra",
   "Folder": "Carpeta",
   "Folder · %Ln items": {
@@ -225,7 +227,7 @@
     "many": "Carpeta · %Ln elements",
     "other": "Carpeta · %Ln elements"
   },
-  "Folder · No items": "Carpeta · Cap element",
+  "Folder · Empty": "Carpeta · Buida",
   "Folders can't be made here.": "No es poden crear carpetes aquí.",
   "Folio can't make that kind of drive.": "Folio no pot crear aquest tipus d'unitat.",
   "For Linux only, keeping Linux's permissions.": "Només per a Linux, conservant els permisos de Linux.",
@@ -290,7 +292,6 @@
   "Next or previous sort order": "Criteri d'ordenació següent o anterior",
   "No USB drives or SD cards": "Cap unitat USB ni targeta SD",
   "No app is set up to open %1.": "No hi ha cap aplicació configurada per obrir %1.",
-  "No items": "Cap element",
   "No matches": "Cap coincidència",
   "No preview for this type. Press ⏎ to open it.": "No hi ha vista prèvia per a aquest tipus. Prem ⏎ per obrir-lo.",
   "Nothing matches “%1”": "Res no coincideix amb «%1»",

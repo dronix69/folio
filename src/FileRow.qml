@@ -45,24 +45,26 @@ Item {
 
     implicitHeight: Math.round(32 * zoom * theme.textScale)
 
+    readonly property int metaWidth: Math.round(96 * theme.textScale)
+    readonly property int leadingInset: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
+    readonly property int leadingWidth: leadingInset + (row.tree ? Math.round(18 * theme.textScale) + 4 : 0) + row.picture + 12
+    readonly property int minWidthForSize: leadingWidth + 120 + (12 + metaWidth) + 14
+    readonly property int minWidthForDate: minWidthForSize + (24 + metaWidth)
+
     // The name always gets room: in a narrow window the date goes first,
     // then the size. (The icon says what kind a file is; there's no column
     // for it.)
-    readonly property bool showDate: detailed && width >= 480
-    readonly property bool showSize: detailed && width >= 380
+    readonly property bool showDate: detailed && width >= Math.max(Math.round(480 * theme.textScale), minWidthForDate)
+    readonly property bool showSize: detailed && width >= Math.max(Math.round(380 * theme.textScale), minWidthForSize)
 
     readonly property string glyph: Format.itemGlyph(row)
 
     // A folder row takes files dropped on it, lighting up while they hover.
-    readonly property bool dropLit: folderDrop.containsDrag && spring.lit
-    DropArea {
+    readonly property bool dropLit: folderDrop.lit
+    ItemDrop {
         id: folderDrop
-        anchors.fill: parent
-        enabled: row.isDir
-        keys: ["text/uri-list"]
-        onEntered: (drag) => { drag.accepted = fileOps.canDrop(drag.urls, row.path) }
-        onDropped: (drop) => { fileOps.dropInto(drop.urls, row.path); drop.accept(Qt.MoveAction) }
-        SpringOpen { id: spring; held: folderDrop.containsDrag; onOpened: row.activated() }
+        folder: row.isDir ? row.path : ""
+        onOpened: row.activated()
     }
 
     Rectangle {
@@ -82,7 +84,7 @@ Item {
         anchors.fill: parent
         // Each level is indented by half a picture and 10, which keeps an
         // open folder's arrows under its picture at any size.
-        anchors.leftMargin: row.tree ? 4 + row.depth * (Math.round(row.picture / 2) + 10) : 14
+        anchors.leftMargin: row.leadingInset
         anchors.rightMargin: 14
         spacing: 12
 
@@ -131,7 +133,7 @@ Item {
                 // A small picture of any file there's one of, as the tiles
                 // have; a text's opening lines would be unreadable this
                 // small, and folders and plugins' items keep their glyph.
-                source: row.isDir || row.kind === "item" || Format.readsAsText(row.kind, row.mime)
+                source: row.isDir || row.kind === "item" || backend.readsAsText(row.kind, row.mime)
                         ? "" : Format.thumb(row.path, row.mime, 128, row.modified)
                 visible: status === Image.Ready
             }
@@ -158,7 +160,6 @@ Item {
             Layout.minimumWidth: 120
             horizontalAlignment: Text.AlignLeft
             text: row.name
-            textFormat: Text.PlainText
             color: row.cut ? theme.secondaryForeground : row.current ? theme.accent : theme.foreground
             elide: Text.ElideMiddle
         }
@@ -166,16 +167,19 @@ Item {
         // size doesn't push them into the name.
         FolioText {
             visible: row.showSize
-            Layout.preferredWidth: Math.round(96 * theme.textScale)
+            Layout.preferredWidth: row.metaWidth
             horizontalAlignment: Text.AlignRight
-            text: row.kind === "item" ? row.extension : row.isDir ? Format.count(row.itemCount) : Format.size(row.size)
+            text: {
+                translator.language // Re-read when the language (and so the default locale) changes.
+                return row.kind === "item" ? row.extension : row.isDir ? Format.count(row.itemCount) : Format.size(row.size)
+            }
             color: theme.secondaryForeground
             size: 12
             elide: Text.ElideRight
         }
         FolioText {
             visible: row.showDate
-            Layout.preferredWidth: Math.round(96 * theme.textScale)
+            Layout.preferredWidth: row.metaWidth
             Layout.leftMargin: 12
             horizontalAlignment: Text.AlignLeft
             text: Format.when(row.modified, translator.dateLocale)
@@ -226,9 +230,8 @@ Item {
         // is built as the drag starts, not again on every change of selection.
         // The pointer holds the picture by its icon and name, which are at
         // its right end when mirrored.
-        onActiveChanged: if (active)
-            row.Window.window.drags.start(
-                fileOps.uriList(row.selected && backend.folder.selectedCount > 1 ? backend.folder.selectedPaths() : [row.path]),
-                row.dragImage, Qt.point(LayoutMirroring.enabled ? row.width : 0, 0))
+        onActiveChanged: if (active && row.Window.window && row.Window.window.drags)
+            row.Window.window.drags.startItem(row.path, row.selected, row.dragImage,
+                Qt.point(LayoutMirroring.enabled ? row.width : 0, 0), backend.folder)
     }
 }

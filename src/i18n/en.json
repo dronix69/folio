@@ -175,6 +175,7 @@
     "one": "Emptied the trash: %Ln item deleted.",
     "other": "Emptied the trash: %Ln items deleted."
   },
+  "Empty": "Empty",
   "Empty Trash": "Empty Trash",
   "Empty Trash…": "Empty Trash…",
   "Empty the trash?": "Empty the trash?",
@@ -204,13 +205,14 @@
   "FAT32 can't have %1 in a drive's name.": "FAT32 can't have %1 in a drive's name.",
   "Files": "Files",
   "Files can't be pasted here.": "Files can't be pasted here.",
+  "First or last item": "First or last item",
   "Fit to the window": "Fit to the window",
   "Folder": "Folder",
   "Folder · %Ln items": {
     "one": "Folder · %Ln item",
     "other": "Folder · %Ln items"
   },
-  "Folder · No items": "Folder · No items",
+  "Folder · Empty": "Folder · Empty",
   "Folders can't be made here.": "Folders can't be made here.",
   "Folio can't make that kind of drive.": "Folio can't make that kind of drive.",
   "For Linux only, keeping Linux's permissions.": "For Linux only, keeping Linux's permissions.",
@@ -272,7 +274,6 @@
   "No USB drives or SD cards": "No USB drives or SD cards",
   "No app is set up to open %1.": "No app is set up to open %1.",
   "No applications found.": "No applications found.",
-  "No items": "No items",
   "No matches": "No matches",
   "No preview for this type. Press ⏎ to open it.": "No preview for this type. Press ⏎ to open it.",
   "Nothing matches “%1”": "Nothing matches “%1”",

@@ -74,33 +74,32 @@ FocusScope {
     readonly property bool modalOpen: asking || (!!host && (!!host.helpVisible || !!host.chooserAsking))
     readonly property bool typing: modalOpen || pathBar.editing || pathBar.searchFocused || (!!host && !!host.chooserTyping)
     // Whether one of the pane's dialogs is up, waiting on an answer.
-    readonly property bool asking: (!!renameLoader.item && renameLoader.item.visible)
-                                || (!!confirmLoader.item && confirmLoader.item.visible)
-                                || (!!clashLoader.item && clashLoader.item.visible)
-                                || (!!formatLoader.item && formatLoader.item.visible)
-                                || (!!openWithLoader.item && openWithLoader.item.visible)
+    readonly property bool asking: (!!dialogLoader.item && dialogLoader.item.visible)
+                                || !!fileOps.clash.name
                                 || backend.mounter.asking
-    function showFileMenu(item, folder, anchor, at) {
+    onAskingChanged: if (!asking) focusView()
+    function showFileMenu(item, folder, anchor, at, openedWithShift) {
         fileMenuLoader.active = true
-        fileMenuLoader.item.show(item, folder, anchor, at)
+        fileMenuLoader.item.show(item, folder, anchor, at, openedWithShift === true)
     }
-    function openRename(target) {
-        renameLoader.active = true
-        renameLoader.item.open(target)
+    function openDialog(qml, init) {
+        if (dialogLoader.item && dialogLoader.item.visible)
+            return
+        dialogLoader.source = qml
+        init(dialogLoader.item)
     }
-    function openConfirm(heading, body, button, onConfirm, erases) {
-        confirmLoader.active = true
-        confirmLoader.item.ask(heading, body, button, onConfirm, erases)
+    function openRename(target) { openDialog("RenameDialog.qml", d => d.open(target)) }
+    function openNewFolder(folder) {
+        if (!folder.startsWith("/")) {
+            backend.showMessage(qsTr("Folders can't be made here."))
+            return
+        }
+        openDialog("RenameDialog.qml", d => d.openNewFolder(folder))
     }
-    function openFormat(disk) {
-        formatLoader.active = true
-        formatLoader.item.open(disk)
-    }
+    function openConfirm(heading, body, button, onConfirm, erases) { openDialog("ConfirmDialog.qml", d => d.ask(heading, body, button, onConfirm, erases)) }
+    function openFormat(disk) { openDialog("FormatDialog.qml", d => d.open(disk)) }
     // Other Application… in an item's Open With menu.
-    function openOpenWith(path, mime) {
-        openWithLoader.active = true
-        openWithLoader.item.open(path, mime)
-    }
+    function openOpenWith(path, mime) { openDialog("OpenWithDialog.qml", d => d.open(path, mime)) }
     // View and navigation shortcuts work from the path and search bars too,
     // standing aside only while a modal dialog or the shortcuts overlay is up.
     readonly property bool viewKeys: active && !modalOpen
@@ -119,11 +118,20 @@ FocusScope {
     }
     // The cursor's row, for the details to read the files beside it ahead.
     readonly property int currentIndex: view.item ? view.item.currentIndex : -1
-    readonly property var current: {
-        // Re-read when the folder changes underneath the selection.
-        backend.folder.count
-        const index = view.item ? view.item.currentIndex : -1
-        return index >= 0 ? backend.folder.get(index) : ({})
+    // Held steady while Backend::go() updates folder and breadcrumbs so
+    // PreviewPane and shortcuts never flash on a transient row 0.
+    property var current: ({})
+    Binding {
+        target: pane
+        property: "current"
+        when: !backend.navigating
+        restoreMode: Binding.RestoreNone
+        value: {
+            // Re-read when the folder changes underneath the selection.
+            backend.folder.count
+            const index = view.item ? view.item.currentIndex : -1
+            return index >= 0 ? backend.folder.get(index) : ({})
+        }
     }
     // An open preview stays on the selected item, followed once the
     // folder's loaded has put the cursor back on it: a re-read leaves
@@ -168,8 +176,7 @@ FocusScope {
                     qsTr("Empty Trash"), () => fileOps.emptyTrash())
     }
 
-    // Format… from a drive's menu in the sidebar, and Burn from an image's.
-    function formatDrive(disk) { openFormat(disk) }
+    // Burn from an image's menu.
     function confirmBurn(path, drive) {
         const name = path.slice(path.lastIndexOf("/") + 1)
         openConfirm(qsTr("Burn %1?").arg(name),
@@ -231,17 +238,15 @@ FocusScope {
     }
     Shortcut { sequence: "/"; enabled: pane.paneKeys && backend.path !== "recent:"; onActivated: pathBar.search() }
     // The right-click menu from the keyboard, beside the selected item.
-    Shortcut {
-        sequences: ["Alt+Return", "Alt+Enter", "Menu", "Shift+F10"]
-        enabled: pane.keys
-        onActivated: {
-            const anchor = view.item && view.item.menuAnchor ? view.item.menuAnchor() : null
-            pane.showFileMenu(pane.current.path ? pane.current : null, backend.path, anchor, null)
-        }
+    function showKeyFileMenu(openedWithShift) {
+        const anchor = view.item && view.item.menuAnchor ? view.item.menuAnchor() : null
+        pane.showFileMenu(pane.current.path ? pane.current : null, backend.path, anchor, null, openedWithShift)
     }
+    Shortcut { sequences: ["Alt+Return", "Alt+Enter", "Menu"]; enabled: pane.keys; onActivated: pane.showKeyFileMenu(false) }
+    Shortcut { sequence: "Shift+F10"; enabled: pane.keys; onActivated: pane.showKeyFileMenu(true) }
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: pane.fileKeys && !pane.inTrash; onActivated: if (pane.current.path) fileOps.duplicate(pane.current.path) }
     Shortcut { sequences: [StandardKey.New]; enabled: pane.paneKeys; onActivated: backend.newWindow() }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: fileOps.newFolder(backend.path) }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: pane.fileKeys && !pane.inTrash; onActivated: pane.openNewFolder(backend.path) }
     // Works from the path and search fields too; pressed again in the path bar, it selects the path to replace.
     Shortcut { sequences: ["Ctrl+L", "Alt+D"]; enabled: pane.viewKeys; onActivated: pathBar.editPath() }
     // Pins the selected folder, or the folder being shown when a file is
@@ -279,6 +284,10 @@ FocusScope {
 
     Connections {
         target: backend
+        function onPathChanged() {
+            if (dialogLoader.item && dialogLoader.item.creating)
+                dialogLoader.item.close()
+        }
         function onSelectRequested(name) { if (view.item) view.item.select(backend.folder.indexOf(name), false) }
         function onSelectPathRequested(path) {
             const row = backend.folder.indexOfPath(path)
@@ -300,6 +309,8 @@ FocusScope {
         // on its row while a new file pushes its item down: loaded then puts
         // it back on the item.
         function onCurrentIndexChanged() {
+            if (backend.navigating)
+                return
             const path = backend.folder.get(view.item.currentIndex).path
             if (path) {
                 pane.lastPath = path
@@ -346,13 +357,6 @@ FocusScope {
                 view.item.select(row, false)
             else
                 backend.expectSelection(name)
-        }
-        // A new folder is asked a name at once, the way the rename dialog
-        // does; cancelling removes the empty folder it just made. Each pane
-        // has its own fileOps, so it's this pane's folder wherever it was
-        // made: an earlier column, or one opened in place in the list.
-        function onFolderCreated(folder, name) {
-            pane.openRename({ path: folder + "/" + name, isDir: true, created: true })
         }
         function onFailed(message) { backend.showMessage(message) }
         function onNotice(notice) { backend.showNotice(notice) }
@@ -425,6 +429,7 @@ FocusScope {
     Connections {
         target: fileMenuLoader.item
         function onRenameRequested(target) { pane.openRename(target) }
+        function onNewFolderRequested(folder) { pane.openNewFolder(folder) }
         function onDeleteRequested(paths) { pane.confirmDelete(paths) }
         function onEmptyTrashRequested() { pane.emptyTrash() }
         function onPinRequested(path) { pane.togglePin(path) }
@@ -461,10 +466,11 @@ FocusScope {
         // Problems and slow work are said in the window, not swallowed.
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 40
+            implicitHeight: Math.max(Math.round(40 * theme.textScale), Math.ceil(bannerRow.implicitHeight) + 4)
             visible: bannerText.text.length > 0
             color: backend.message.length > 0 || backend.folder.error.length > 0 ? Qt.alpha(theme.red, 0.14) : Qt.alpha(theme.accent, 0.10)
             RowLayout {
+                id: bannerRow
                 anchors.fill: parent
                 anchors.leftMargin: 24
                 anchors.rightMargin: 12
@@ -472,7 +478,6 @@ FocusScope {
                     id: bannerText
                     Layout.fillWidth: true
                     text: backend.message || backend.folder.error || (slowWork.shown ? slowWork.working : "") || backend.notice
-                    textFormat: Text.PlainText
                     color: theme.brightForeground
                     elide: Text.ElideRight
                 }
@@ -482,7 +487,7 @@ FocusScope {
                 PlainButton {
                     visible: fileOps.busy.length > 0 && bannerText.text === fileOps.busy
                     focusPolicy: Qt.NoFocus
-                    implicitHeight: 28
+                    implicitHeight: Math.max(Math.round(28 * theme.textScale), Math.ceil(implicitContentHeight) + 8)
                     text: qsTr("Cancel")
                     onClicked: fileOps.cancel()
                 }
@@ -498,10 +503,11 @@ FocusScope {
         // The trash offers one thing: emptying it.
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: 48
+            implicitHeight: Math.max(Math.round(48 * theme.textScale), Math.ceil(emptyTrashButton.implicitHeight) + 12)
             visible: pane.inTrash && backend.folder.count > 0
             color: Qt.alpha(theme.foreground, 0.04)
             PlainButton {
+                id: emptyTrashButton
                 anchors.centerIn: parent
                 text: qsTr("Empty Trash")
                 onClicked: pane.emptyTrash()
@@ -545,6 +551,26 @@ FocusScope {
                 enabled: pane.viewMode !== "columns"
                 folder: backend.path
                 items: view.item
+            }
+
+            // Empty-folder / search-empty notice for list and grid (columns show
+            // their own per-column placeholders).
+            FolioText {
+                anchors.fill: parent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                elide: Text.ElideRight
+                clip: true
+                // A search says it's looking until it finds something, or is done.
+                readonly property bool searching: backend.folder.loading && backend.folder.query.length > 0
+                visible: pane.viewMode !== "columns" && backend.folder.count === 0
+                      && (!backend.folder.loading || searching) && backend.folder.error.length === 0
+                text: searching ? qsTr("Searching…")
+                    : backend.folder.query ? qsTr("Nothing matches “%1”").arg(backend.folder.query)
+                    : plugins.views[backend.path] && plugins.views[backend.path].empty
+                      ? plugins.views[backend.path].empty : qsTr("This folder is empty")
+                color: theme.secondaryForeground
             }
 
             // Ctrl+scroll over the grid or the list steps its size, as Ctrl+=
@@ -603,69 +629,24 @@ FocusScope {
     }
 
     // Dialogs are loaded lazily on first use so cold start and new panes skip
-    // creating hidden dialog trees. Closing hands the keyboard back to the files.
+    // creating hidden dialog trees. Closing hands the keyboard back via onAskingChanged.
     Loader {
         anchors.fill: parent
         active: backend.mounter.asking
         visible: active
         source: "MountPrompt.qml"
-        onActiveChanged: if (!active) pane.focusView()
     }
 
     Loader {
-        id: renameLoader
+        id: dialogLoader
         anchors.fill: parent
-        active: false
-        visible: active
-        source: "RenameDialog.qml"
-    }
-    Connections {
-        target: renameLoader.item
-        function onVisibleChanged() { if (!renameLoader.item.visible) pane.focusView() }
+        visible: !!item
     }
 
     Loader {
-        id: confirmLoader
-        anchors.fill: parent
-        active: false
-        visible: active
-        source: "ConfirmDialog.qml"
-    }
-    Connections {
-        target: confirmLoader.item
-        function onVisibleChanged() { if (!confirmLoader.item.visible) pane.focusView() }
-    }
-
-    Loader {
-        id: formatLoader
-        anchors.fill: parent
-        active: false
-        visible: active
-        source: "FormatDialog.qml"
-    }
-    Connections {
-        target: formatLoader.item
-        function onVisibleChanged() { if (!formatLoader.item.visible) pane.focusView() }
-    }
-
-    Loader {
-        id: openWithLoader
-        anchors.fill: parent
-        active: false
-        visible: active
-        source: "OpenWithDialog.qml"
-    }
-    Connections {
-        target: openWithLoader.item
-        function onVisibleChanged() { if (!openWithLoader.item.visible) pane.focusView() }
-    }
-
-    Loader {
-        id: clashLoader
         anchors.fill: parent
         active: !!fileOps.clash.name
         visible: active
         source: "ClashDialog.qml"
-        onActiveChanged: if (!active) pane.focusView()
     }
 }

@@ -175,6 +175,7 @@
     "one": "Τα απορρίμματα άδειασαν: διαγράφηκε ένα στοιχείο.",
     "other": "Τα απορρίμματα άδειασαν: διαγράφηκαν %Ln στοιχεία."
   },
+  "Empty": "Άδειο",
   "Empty Trash": "Άδειασμα απορριμμάτων",
   "Empty Trash…": "Άδειασμα απορριμμάτων…",
   "Empty the trash?": "Άδειασμα των απορριμμάτων;",
@@ -204,13 +205,14 @@
   "FAT32 can't have %1 in a drive's name.": "Το FAT32 δεν επιτρέπει το %1 σε όνομα μονάδας δίσκου.",
   "Files": "Αρχεία",
   "Files can't be pasted here.": "Δεν είναι δυνατή η επικόλληση αρχείων εδώ.",
+  "First or last item": "Πρώτο ή τελευταίο στοιχείο",
   "Fit to the window": "Προσαρμογή στο παράθυρο",
   "Folder": "Φάκελος",
   "Folder · %Ln items": {
     "one": "Φάκελος · ένα στοιχείο",
     "other": "Φάκελος · %Ln στοιχεία"
   },
-  "Folder · No items": "Φάκελος · Κανένα στοιχείο",
+  "Folder · Empty": "Φάκελος · Άδειο",
   "Folders can't be made here.": "Δεν είναι δυνατή η δημιουργία φακέλων εδώ.",
   "Folio can't make that kind of drive.": "Το Folio δεν μπορεί να δημιουργήσει αυτό το είδος μονάδας δίσκου.",
   "For Linux only, keeping Linux's permissions.": "Μόνο για Linux, διατηρώντας τα δικαιώματα του Linux.",
@@ -271,7 +273,6 @@
   "Next or previous sort order": "Επόμενη ή προηγούμενη ταξινόμηση",
   "No USB drives or SD cards": "Δεν υπάρχουν μονάδες USB ή κάρτες SD",
   "No app is set up to open %1.": "Δεν έχει οριστεί εφαρμογή για το άνοιγμα του %1.",
-  "No items": "Κανένα στοιχείο",
   "No matches": "Κανένα αποτέλεσμα",
   "No preview for this type. Press ⏎ to open it.": "Δεν υπάρχει προεπισκόπηση για αυτόν τον τύπο. Πατήστε ⏎ για άνοιγμα.",
   "Nothing matches “%1”": "Τίποτα δεν ταιριάζει με το “%1”",

@@ -10,7 +10,9 @@
 #include <QQuickStyle>
 #include <QUrl>
 #include <cstdio>
+#include <cstring>
 #include <memory>
+#include <vector>
 
 #include "chooser.h"
 #include "dragpicture.h"
@@ -47,32 +49,102 @@ static bool isOption(const QString &arg) {
     return arg.size() > 1 && arg.startsWith('-');
 }
 
-static bool isHelp(const char *arg) {
-    return qstrcmp(arg, "-h") == 0 || qstrcmp(arg, "--help") == 0;
-}
-
 static bool isHelp(const QString &arg) {
     return arg == "-h" || arg == "--help";
 }
 
-// Recognize -h/--help before constructing QGuiApplication so help works even
-// without a display server, while respecting `--` and option values.
-static int checkHeadlessHelp(int argc, char *argv[]) {
-    if (argc <= 1)
-        return -1;
-    const bool isPreview = qstrcmp(argv[1], "preview") == 0;
-    const bool isChooser = qstrcmp(argv[1], "chooser") == 0;
-    for (int i = (isPreview || isChooser) ? 2 : 1; i < argc; ++i) {
-        if (qstrcmp(argv[i], "--") == 0)
-            return -1;
-        if (isHelp(argv[i])) {
-            isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
-            return 0;
+// Strips a leading `-` or `--` from a flag (`QGuiApplication` accepts both),
+// or returns nullptr when `arg` does not start with `-`.
+static const char *flagName(const char *arg) {
+    return arg && arg[0] == '-' ? arg + (arg[1] == '-' ? 2 : 1) : nullptr;
+}
+
+// Qt Pass-2 (`processCommandLine`) flags that consume the following argument.
+static bool isQtPass2Valued(const char *name) {
+    static constexpr const char *const valued[] = {
+        "plugin", "qmljsdebugger", "qwindowgeometry", "qwindowicon",
+        "qwindowtitle", "session", "style",
+    };
+    for (const char *flag : valued)
+        if (qstrcmp(name, flag) == 0)
+            return true;
+    return false;
+}
+
+struct PreQtArgs {
+    int helpExit = -1;
+    bool chooser = false;
+    std::vector<char *> chooserArgv;
+};
+
+// Single pre-Qt scan mirroring Qt's Pass 1 (`createPlatformIntegration`) and
+// Pass 2 (`processCommandLine`): handles `-h`/`--help` before constructing
+// QGuiApplication (so help works without a display server) and detects
+// `folio chooser` while stripping explicit `-platformtheme` flags for it.
+static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
+    PreQtArgs result;
+    std::vector<char *> pass2;
+    pass2.reserve(size_t(argc));
+    result.chooserArgv.reserve(size_t(argc) + 1);
+    pass2.push_back(argv[0]);
+    result.chooserArgv.push_back(argv[0]);
+
+    // Pass 1 runs over all of argv, even after `--`. Strip all Pass-1 flags
+    // from `pass2` while keeping non-platformtheme Pass-1 pairs in `chooserArgv`.
+    for (int i = 1; i < argc; ++i) {
+        if (const char *name = flagName(argv[i])) {
+            if (qstrcmp(name, "platformtheme") == 0) {
+                if (i + 1 < argc)
+                    ++i;
+                continue;
+            }
+            if (std::strncmp(name, "platformtheme=", 14) == 0)
+                continue;
+            if (qstrcmp(name, "platform") == 0 || qstrcmp(name, "platformpluginpath") == 0) {
+                result.chooserArgv.push_back(argv[i]);
+                if (i + 1 < argc)
+                    result.chooserArgv.push_back(argv[++i]);
+                continue;
+            }
         }
-        if (isPreview && qstrcmp(argv[i], "--sort") == 0)
-            ++i;
+        pass2.push_back(argv[i]);
+        result.chooserArgv.push_back(argv[i]);
     }
-    return -1;
+
+    // Pass 2 locates the subcommand and checks for pre-`--` `-h`/`--help`.
+    bool hasSubcommand = false;
+    bool isPreview = false;
+    for (size_t i = 1; i < pass2.size(); ++i) {
+        if (qstrcmp(pass2[i], "--") == 0)
+            break;
+        if (const char *name = flagName(pass2[i])) {
+            if (isQtPass2Valued(name)) {
+                ++i;
+                continue;
+            }
+            if (qstrcmp(name, "reverse") == 0 || qstrcmp(name, "testability") == 0
+                || std::strncmp(name, "style=", 6) == 0
+                || std::strncmp(name, "qmljsdebugger=", 14) == 0)
+                continue;
+        }
+        if (!hasSubcommand) {
+            hasSubcommand = true;
+            isPreview = qstrcmp(pass2[i], "preview") == 0;
+            result.chooser = qstrcmp(pass2[i], "chooser") == 0;
+            if (isPreview || result.chooser)
+                continue;
+        }
+        if (qstrcmp(pass2[i], "-h") == 0 || qstrcmp(pass2[i], "--help") == 0) {
+            isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
+            result.helpExit = 0;
+            return result;
+        }
+        if (isPreview && qstrcmp(pass2[i], "--sort") == 0) {
+            if (i + 1 < pass2.size() && qstrcmp(pass2[i + 1], "--") != 0)
+                ++i;
+        }
+    }
+    return result;
 }
 
 static void setUp(QGuiApplication &app) {
@@ -123,6 +195,11 @@ static int preview(QGuiApplication &app) {
                     return 1;
                 }
                 sort = args.takeFirst();
+                if (!FolderModel::sortModes().contains(sort)) {
+                    fprintf(stderr, "folio: invalid sort mode: %s\n", qPrintable(sort));
+                    printPreviewUsage(stderr);
+                    return 1;
+                }
                 continue;
             }
             if (isOption(arg)) {
@@ -209,22 +286,30 @@ struct Session {
 };
 
 int main(int argc, char *argv[]) {
-    // Handle help before constructing QGuiApplication so `-h` / `--help` work
-    // even without a display server (e.g. over SSH).
-    if (const int helpExit = checkHeadlessHelp(argc, argv); helpExit >= 0)
-        return helpExit;
+    // Handle `-h`/`--help` before constructing QGuiApplication (so help works
+    // without a display server) and detect `folio chooser`: xdg-desktop-portal
+    // waits for it as the portal starts, so it mustn't wait on the portal, as
+    // Omarchy's platform theme does; Folio sets its own look anyway. Strip
+    // explicit `-platformtheme` flags too, since CLI flags override
+    // `QT_QPA_PLATFORMTHEME`.
+    PreQtArgs preQt = parsePreQtArgs(argc, argv);
+    if (preQt.helpExit >= 0)
+        return preQt.helpExit;
 
-    // `folio chooser`: other apps' Open and Save dialogs. xdg-desktop-portal
-    // waits for it as the portal starts, so it mustn't wait on the portal,
-    // as Omarchy's platform theme does; Folio sets its own look anyway.
-    const bool chooser = argc > 1 && qstrcmp(argv[1], "chooser") == 0;
-    if (chooser)
+    int appArgc = argc;
+    char **appArgv = argv;
+    if (preQt.chooser) {
         qputenv("QT_QPA_PLATFORMTHEME", "generic");
-    QGuiApplication app(argc, argv);
+        appArgc = int(preQt.chooserArgv.size());
+        preQt.chooserArgv.push_back(nullptr);
+        appArgv = preQt.chooserArgv.data();
+    }
+    QGuiApplication app(appArgc, appArgv);
 
     // Inspect arguments after QGuiApplication has stripped Qt's own flags
     // (`-platform`, `-reverse`, etc.).
     const QStringList args = app.arguments().mid(1);
+    const bool chooser = !args.isEmpty() && args.first() == "chooser";
     if (!chooser && !args.isEmpty() && args.first() == "preview")
         return preview(app);
 

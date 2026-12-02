@@ -195,6 +195,7 @@
     "many": "Корзина очищена: удалено %Ln объектов.",
     "other": "Корзина очищена: удалено %Ln объекта."
   },
+  "Empty": "Пусто",
   "Empty Trash": "Очистить корзину",
   "Empty Trash…": "Очистить корзину…",
   "Empty the trash?": "Очистить корзину?",
@@ -232,6 +233,7 @@
   "FAT32 can't have %1 in a drive's name.": "В имени диска FAT32 не может быть %1.",
   "Files": "Файлы",
   "Files can't be pasted here.": "Файлы нельзя вставить сюда.",
+  "First or last item": "Первый или последний элемент",
   "Fit to the window": "Вписать в окно",
   "Folder": "Папка",
   "Folder · %Ln items": {
@@ -240,7 +242,7 @@
     "many": "Папка · %Ln объектов",
     "other": "Папка · %Ln объекта"
   },
-  "Folder · No items": "Папка · Нет объектов",
+  "Folder · Empty": "Папка · Пустая",
   "Folders can't be made here.": "Здесь нельзя создать папку.",
   "Folio can't make that kind of drive.": "Folio не может создать такой диск.",
   "For Linux only, keeping Linux's permissions.": "Только для Linux, с сохранением прав доступа Linux.",
@@ -309,7 +311,6 @@
   "Next or previous sort order": "Следующий или предыдущий порядок сортировки",
   "No USB drives or SD cards": "Нет USB-накопителей или SD-карт",
   "No app is set up to open %1.": "Для открытия %1 не назначено ни одного приложения.",
-  "No items": "Нет объектов",
   "No matches": "Нет совпадений",
   "No preview for this type. Press ⏎ to open it.": "Для этого типа нет предпросмотра. Нажмите ⏎, чтобы открыть.",
   "Nothing matches “%1”": "Ничего не соответствует «%1»",

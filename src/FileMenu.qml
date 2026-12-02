@@ -12,6 +12,7 @@ import QtQuick
 // the menu also teaches the shortcuts.
 FolioMenu {
     id: fileMenu
+    trackShift: true
 
     // What was clicked ({path, name, isDir}), or null for empty space.
     property var target: null
@@ -19,6 +20,7 @@ FolioMenu {
     property string folder
 
     signal renameRequested(var target)
+    signal newFolderRequested(string folder)
     signal deleteRequested(var paths)
     signal emptyTrashRequested()
     signal pinRequested(string path)
@@ -65,10 +67,10 @@ FolioMenu {
     property bool runs: false
 
     // Opens at the pointer (`at`, in the window), or (from the keyboard,
-    // Alt+Return) beside the item it's about. Mirrored, it opens leftward,
-    // and beside the item's icon and name at its right end; Menu mirrors
-    // neither by itself.
-    function show(clicked, where, near, at) {
+    // Alt+Return) beside the item it's about. When opened via Shift+F10,
+    // ignore the Shift key that opened the menu until it is released and
+    // pressed again.
+    function show(clicked, where, near, at, ignoreInitialShift) {
         target = clicked
         folder = where
         targetMime = !forItem ? ""
@@ -78,7 +80,7 @@ FolioMenu {
         forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
                        && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
-        shifted = fileOps.shiftHeld()
+        syncShift(ignoreInitialShift)
         // Not in the trash, where the menu is about getting things back.
         actions = forItem && forFiles && !trashView ? plugins.actionsFor(paths) : []
         // Empty space among a plugin's items has nothing to offer.
@@ -212,7 +214,7 @@ FolioMenu {
         shown: !fileMenu.forItem && !fileMenu.trashView
         text: qsTr("New Folder")
         keys: "Ctrl+Shift+N"
-        onTriggered: fileOps.newFolder(fileMenu.folder)
+        onTriggered: fileMenu.newFolderRequested(fileMenu.folder)
     }
     // In the trash nothing an item gets below shows, so no line opens it.
     MenuLine { shown: fileMenu.forFiles && !(fileMenu.forItem && fileMenu.trashView) }
@@ -248,12 +250,10 @@ FolioMenu {
                 onTriggered: fileMenu.burnRequested(fileMenu.target.path, modelData)
             }
         }
-        Repeater {
-            model: fileMenu.burnTargets.length === 0 ? 1 : 0
-            FolioMenuItem {
-                text: qsTr("No USB drives or SD cards")
-                enabled: false
-            }
+        FolioMenuItem {
+            shown: fileMenu.burnTargets.length === 0
+            text: qsTr("No USB drives or SD cards")
+            enabled: false
         }
     }
     // What plugins offer for these, as it stands when the menu opens: their
@@ -269,6 +269,19 @@ FolioMenu {
                 return i + 1
         return count
     }
+    component ActionSubMenu: FolioMenu {
+        id: targetsMenu
+        required property var modelData
+        title: modelData.label
+        Repeater {
+            model: targetsMenu.modelData.targets
+            FolioMenuItem {
+                required property var modelData
+                text: modelData.name
+                onTriggered: backend.perform(targetsMenu.modelData.plugin, targetsMenu.modelData.id, fileMenu.paths, modelData.id)
+            }
+        }
+    }
     Instantiator {
         id: mainActions
         model: fileMenu.actions.filter(action => action.menu === "main" && !action.targets)
@@ -282,19 +295,7 @@ FolioMenu {
     }
     Instantiator {
         model: fileMenu.actions.filter(action => action.menu === "main" && !!action.targets)
-        delegate: FolioMenu {
-            id: mainTargets
-            required property var modelData
-            title: modelData.label
-            Repeater {
-                model: mainTargets.modelData.targets
-                FolioMenuItem {
-                    required property var modelData
-                    text: modelData.name
-                    onTriggered: backend.perform(mainTargets.modelData.plugin, mainTargets.modelData.id, fileMenu.paths, modelData.id)
-                }
-            }
-        }
+        delegate: ActionSubMenu { }
         // Submenus go after the plain entries, whichever are made first.
         onObjectAdded: (index, object) => fileMenu.insertMenu(fileMenu.afterBurn() + mainActions.count + index, object)
         onObjectRemoved: (index, object) => fileMenu.removeMenu(object)
@@ -317,19 +318,7 @@ FolioMenu {
     }
     Instantiator {
         model: fileMenu.actions.filter(action => action.menu === "share" && !!action.targets)
-        delegate: FolioMenu {
-            id: targets
-            required property var modelData
-            title: modelData.label
-            Repeater {
-                model: targets.modelData.targets
-                FolioMenuItem {
-                    required property var modelData
-                    text: modelData.name
-                    onTriggered: backend.perform(targets.modelData.plugin, targets.modelData.id, fileMenu.paths, modelData.id)
-                }
-            }
-        }
+        delegate: ActionSubMenu { }
         onObjectAdded: (index, object) => shareMenu.addMenu(object)
         onObjectRemoved: (index, object) => shareMenu.removeMenu(object)
     }
@@ -351,15 +340,6 @@ FolioMenu {
     // (Delete) moves it there, where Restore in any file manager brings it
     // back, and with Shift held it becomes Delete… (Shift+Delete), which
     // deletes for good after asking. In the trash there's only the second.
-    property bool shifted: false
-    // Shift can go down or up anywhere while the menu's open, so it's
-    // checked a few times a second rather than through key events.
-    Timer {
-        interval: 50
-        repeat: true
-        running: fileMenu.visible
-        onTriggered: fileMenu.shifted = fileOps.shiftHeld()
-    }
     FolioMenuItem {
         readonly property bool forGood: fileMenu.shifted || fileMenu.trashView
         shown: fileMenu.forItem && fileMenu.forFiles
