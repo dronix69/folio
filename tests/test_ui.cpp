@@ -1257,20 +1257,44 @@ private slots:
         // those claiming the type: the type's own come first, the default on
         // top, and typing narrows the list to the one being looked for.
         QTemporaryDir dir;
-        Theme theme(dir.filePath("theme"));
+        Theme baseTheme(dir.filePath("theme"));
         QQmlEngine engine;
-        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("baseTheme", &baseTheme);
+        QQmlComponent themeComp(&engine);
+        themeComp.setData(R"(
+            import QtQuick
+            QtObject {
+                property real textScale: 1.0
+                readonly property string fontFamily: baseTheme.fontFamily
+                readonly property int radius: baseTheme.radius
+                readonly property color accent: baseTheme.accent
+                readonly property color accentForeground: baseTheme.accentForeground
+                readonly property color background: baseTheme.background
+                readonly property color darkBackground: baseTheme.darkBackground
+                readonly property color foreground: baseTheme.foreground
+                readonly property color brightForeground: baseTheme.brightForeground
+                readonly property color secondaryForeground: baseTheme.secondaryForeground
+                readonly property color red: baseTheme.red
+            }
+        )", QUrl("file:///MockTheme.qml"));
+        std::unique_ptr<QObject> mockTheme(themeComp.create());
+        QVERIFY2(mockTheme, qPrintable(themeComp.errorString()));
+        engine.rootContext()->setContextProperty("theme", mockTheme.get());
         engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", ""}});
-        // What the machine has: the type's own app, and two that don't claim
-        // it but take a file all the same.
+        // What the machine has: the type's own default first, then the rest by name.
         const QJSValue ops = engine.evaluate(R"(
             (() => {
                 const opened = []
+                const queries = []
                 return {
                     opened,
-                    appsFor: (path, mime) => [{ id: "editor", name: "Zebra", isDefault: true }],
-                    allApps: () => [{ id: "editor", name: "Zebra" }, { id: "alpha", name: "Alpha" },
-                                    { id: "viewer", name: "Viewer" }],
+                    queries,
+                    allApps: (path, mime) => {
+                        queries.push([path, mime])
+                        return [{ id: "editor", name: "Zebra", isDefault: true },
+                                { id: "alpha", name: "Alpha" },
+                                { id: "viewer", name: "Viewer" }]
+                    },
                     openWith: (path, id) => opened.push([path, id])
                 }
             })()
@@ -1281,9 +1305,9 @@ private slots:
             import QtQuick
             Window {
                 width: 640; height: 800; visible: true
-                Loader { objectName: "dialog"; anchors.fill: parent; source: "qrc:/FolioUI/OpenWithDialog.qml" }
+                OpenWithDialog { id: dialog; objectName: "dialog"; anchors.fill: parent }
             }
-        )", QUrl("file:///OpenWithDialogTest.qml"));
+        )", QUrl::fromLocalFile(sourceFolder() + "/OpenWithDialogTest.qml"));
         std::unique_ptr<QObject> root(component.create());
         QVERIFY2(root, qPrintable(component.errorString()));
         auto *window = qobject_cast<QQuickWindow *>(root.get());
@@ -1291,14 +1315,13 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowFocused(window));
-        auto *loader = window->findChild<QQuickItem *>("dialog");
-        QVERIFY(loader);
-        QQuickItem *dialog = loader->property("item").value<QQuickItem *>();
+        auto *dialog = window->findChild<QQuickItem *>("dialog");
         QVERIFY(dialog);
 
         const QString path = dir.filePath("report.notes");
         const auto open = [&] {
             QVERIFY(QMetaObject::invokeMethod(dialog, "open", Q_ARG(QVariant, path), Q_ARG(QVariant, QString("text/plain"))));
+            QCoreApplication::processEvents();
         };
         const auto names = [&] {
             QStringList shown;
@@ -1306,38 +1329,59 @@ private slots:
                 shown << app.toMap().value("name").toString();
             return shown;
         };
-        const auto choose = [&] {
-            QVERIFY(QMetaObject::invokeMethod(dialog, "choose"));
-        };
         const QJSValue opened = ops.property("opened");
+        const QJSValue queries = ops.property("queries");
         const auto lastOpened = [&] {
             const QJSValue call = opened.property(opened.property("length").toInt() - 1);
             return QStringList{call.property(0).toString(), call.property(1).toString()};
         };
+        const auto findOpenButton = [&]() -> QQuickItem * {
+            for (QQuickItem *item : dialog->findChildren<QQuickItem *>())
+                if (item->property("text").toString() == "Open")
+                    return item;
+            return nullptr;
+        };
+        const auto type = [&](const char *text) {
+            for (const char *p = text; *p; ++p)
+                QTest::keyClick(window, *p);
+        };
 
         // Everything installed is there, the type's app first and the default
-        // on top, and Enter takes the default as Open does.
+        // on top, and Return takes the default as Open does.
         open();
+        QCOMPARE(queries.property("length").toInt(), 1);
+        QCOMPARE(queries.property(0).property(0).toString(), path);
+        QCOMPARE(queries.property(0).property(1).toString(), QString("text/plain"));
         QCOMPARE(names(), QStringList({"Zebra", "Alpha", "Viewer"}));
-        choose();
+        QQuickItem *openButton = findOpenButton();
+        QVERIFY(openButton);
+        QVERIFY(openButton->isEnabled());
+        QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(lastOpened(), QStringList({path, "editor"}));
+        QVERIFY(!dialog->isVisible());
         QVERIFY(dialog->property("path").toString().isEmpty());
 
         // An app that doesn't claim the type is found by typing its name, and
-        // the next dialog starts with no query left over.
+        // Return opens it.
         open();
-        dialog->setProperty("query", "view");
+        type("view");
         QCOMPARE(names(), QStringList({"Viewer"}));
-        choose();
+        QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(lastOpened(), QStringList({path, "viewer"}));
+        QVERIFY(!dialog->isVisible());
 
-        // Nothing matches, nothing opens.
+        // Nothing matches: Open disables, Return does nothing, Escape closes,
+        // and the next dialog starts with no query left over.
         open();
         QCOMPARE(names(), QStringList({"Zebra", "Alpha", "Viewer"}));
-        dialog->setProperty("query", "nothing");
+        type("nothing");
         QVERIFY(names().isEmpty());
-        choose();
+        QVERIFY(!openButton->isEnabled());
+        QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(opened.property("length").toInt(), 2);
+        QVERIFY(dialog->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!dialog->isVisible());
 
         // Tab moves the keyboard to the buttons, as in every dialog, rather
         // than picking the next app; Shift+Tab brings it back to the field.
@@ -1351,20 +1395,58 @@ private slots:
         QCOMPARE(dialog->property("current").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
         QCOMPARE(window->activeFocusItem(), field);
+
+        // Row height scales with theme.textScale so 2.0x text never clips.
+        QCOMPARE(dialog->property("rowHeight").toInt(), 34);
+        mockTheme->setProperty("textScale", 2.0);
+        QCoreApplication::processEvents();
+        QCOMPARE(dialog->property("rowHeight").toInt(), 68);
+        QQuickItem *listView = nullptr;
+        for (QQuickItem *item : dialog->findChildren<QQuickItem *>()) {
+            if (item->inherits("QQuickListView")) {
+                listView = item;
+                break;
+            }
+        }
+        QVERIFY(listView);
+        QTRY_COMPARE(listView->height(), 204.0);
+        QMetaObject::invokeMethod(listView, "forceLayout");
+        for (int i = 0; i < 3; ++i) {
+            QQuickItem *row = nullptr;
+            QVERIFY(QMetaObject::invokeMethod(listView, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, row), Q_ARG(int, i)));
+            QVERIFY2(row, qPrintable(QString("null row at i=%1 count=%2 listH=%3").arg(i).arg(listView->property("count").toInt()).arg(listView->height())));
+            QCOMPARE(row->height(), 68.0);
+            QQuickItem *label = nullptr;
+            for (QQuickItem *child : row->childItems()) {
+                if (child->inherits("QQuickText")) {
+                    label = child;
+                    break;
+                }
+            }
+            QVERIFY(label);
+            QVERIFY2(row->height() >= label->implicitHeight(),
+                     qPrintable(QString("row %1 height %2 < text implicitHeight %3")
+                                    .arg(i).arg(row->height()).arg(label->implicitHeight())));
+        }
     }
 
     void fileMenuOffersOtherAppsForFilesAndFolders()
     {
         // Open With is on a folder's menu as it is on a file's, so a project
-        // opens in an editor from the folder itself, and the submenu ends
-        // with Other Application… even when no app claims the type.
+        // opens in an editor from the folder itself, and the submenu puts the
+        // type's apps above the separator and Other Application…, while broken
+        // symlinks hide Open With altogether.
         QTemporaryDir dir;
         Theme theme(dir.filePath("theme"));
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("translator", QVariantMap{{"language", "en"}, {"dateLocale", ""}});
         const QJSValue fileOps = engine.evaluate(R"(({
-            inTrash: () => false, appsFor: () => [], undoName: "",
+            inTrash: () => false,
+            appsFor: (path, mime) => mime === "text/plain"
+                ? [{ id: "alpha", name: "Alpha", isDefault: true }, { id: "beta", name: "Beta", isDefault: false }]
+                : [],
+            undoName: "",
             canPaste: false, shiftHeld: () => false, canBurn: () => false,
             burnTargets: () => [], canSetExecutable: () => false, executable: () => false,
             canExtract: () => false, openWith: () => {}, defaultAppName: () => "", open: () => {}
@@ -1395,8 +1477,11 @@ private slots:
                         const entry = menu.itemAt(i)
                         if (entry && entry.subMenu && entry.subMenu.title === "Open With") {
                             found = { shown: entry.shown, items: [] }
-                            for (let j = 0; j < entry.subMenu.count; ++j)
-                                found.items.push(entry.subMenu.itemAt(j).text || "")
+                            for (let j = 0; j < entry.subMenu.count; ++j) {
+                                const sub = entry.subMenu.itemAt(j)
+                                if (sub && sub.shown)
+                                    found.items.push(sub.text || "")
+                            }
                             if (target.trigger)
                                 for (let j = 0; j < entry.subMenu.count; ++j)
                                     if (entry.subMenu.itemAt(j).text === "Other Application…")
@@ -1421,14 +1506,20 @@ private slots:
             return found.toMap();
         };
 
-        struct Case { const char *path; bool isDir; const char *mime; };
-        for (const Case &c : {Case{"/home/x/notes.txt", false, "text/plain"},
-                               Case{"/home/x/project", true, "inode/directory"}}) {
-            const QVariantMap found = other(c.path, c.isDir, c.mime, false);
-            QVERIFY2(found.value("shown").toBool(), c.path);
-            QVERIFY2(found.value("items").toStringList().contains("Other Application…"),
-                     qPrintable(found.value("items").toStringList().join(", ")));
-        }
+        // File with claiming apps: apps appear above the separator and Other Application….
+        const QVariantMap textFound = other("/home/x/notes.txt", false, "text/plain", false);
+        QVERIFY(textFound.value("shown").toBool());
+        QCOMPARE(textFound.value("items").toStringList(),
+                 QStringList({"Alpha (default)", "Beta", "", "Other Application…"}));
+
+        // Folder with no claiming apps: separator stays hidden and Other Application… is offered.
+        const QVariantMap dirFound = other("/home/x/project", true, "inode/directory", false);
+        QVERIFY(dirFound.value("shown").toBool());
+        QCOMPARE(dirFound.value("items").toStringList(), QStringList({"Other Application…"}));
+
+        // Broken or looping symlink: Open With is hidden.
+        const QVariantMap linkFound = other("/home/x/broken.txt", false, "inode/symlink", false);
+        QVERIFY(!linkFound.value("shown").toBool());
 
         // The folder's own type goes with it, so the dialog can ask for the
         // apps that claim one before the rest.
@@ -3373,11 +3464,13 @@ private slots:
 
             const QStringList realMenu = entries(realEntry);
             QVERIFY2(realMenu.contains("Preview"), qPrintable(realMenu.join(", ")));
+            QVERIFY2(realMenu.contains("Open With"), qPrintable(realMenu.join(", ")));
 
             for (const FolderModel::Entry &invalid : {brokenEntry, loopEntry}) {
                 const QStringList shown = entries(invalid);
                 QVERIFY2(shown.contains("Preview"), qPrintable(shown.join(", ")));
                 QVERIFY2(!shown.contains("Open"), qPrintable(shown.join(", ")));
+                QVERIFY2(!shown.contains("Open With"), qPrintable(shown.join(", ")));
                 QVERIFY2(!shown.isEmpty() && shown.first() != "-", qPrintable(shown.join(", ")));
             }
         }

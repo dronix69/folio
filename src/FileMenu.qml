@@ -51,7 +51,7 @@ FolioMenu {
     // A file or a folder opens in any app that takes one: a folder too, so
     // a project opens in an editor from here, and the dialog is there even
     // when no app claims the type.
-    readonly property bool canOpenWith: forItem && forFiles
+    readonly property bool canOpenWith: forItem && forFiles && targetMime !== "inode/symlink"
     // A selected item in the folder being shown stands for the whole
     // selection, so Copy, Compress or Delete act on all of it. Computed as
     // the menu opens rather than on a binding to a stale item snapshot.
@@ -76,7 +76,7 @@ FolioMenu {
         targetMime = !forItem ? ""
                    : (backend.details.path === target.path && backend.details.mime)
                      || target.mime || (forFolder ? "inode/directory" : "application/octet-stream")
-        apps = forItem && forFiles ? fileOps.appsFor(target.path, targetMime) : []
+        apps = canOpenWith ? fileOps.appsFor(target.path, targetMime) : []
         forSelection = forItem && folder === backend.path && backend.folder.selectedCount > 1
                        && backend.folder.isSelected(backend.folder.indexOfPath(target.path))
         paths = !forItem ? [] : forSelection ? backend.folder.selectedPaths() : [target.path]
@@ -138,13 +138,15 @@ FolioMenu {
     FolioMenu {
         id: openWithMenu
         title: qsTr("Open With")
-        Repeater {
+        Instantiator {
             model: fileMenu.apps
-            FolioMenuItem {
+            delegate: FolioMenuItem {
                 required property var modelData
                 text: modelData.isDefault ? qsTr("%1 (default)").arg(modelData.name) : modelData.name
                 onTriggered: fileOps.openWith(fileMenu.target.path, modelData.id)
             }
+            onObjectAdded: (index, object) => openWithMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => openWithMenu.removeItem(object)
         }
         // The rest of what's installed, for a type an app doesn't claim but
         // can still read, or one no app claims at all.

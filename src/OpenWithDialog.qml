@@ -14,30 +14,23 @@ FolioDialog {
     property string path: ""
     // {id, name, isDefault}, the type's apps first, then the rest by name.
     property var apps: []
-    property string query: ""
     property int current: 0
-    readonly property var shown: apps.filter(app => app.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
-    readonly property var picked: shown.length > current ? shown[current] : null
+    readonly property int rowHeight: Math.round(34 * theme.textScale)
+    readonly property var shown: {
+        const q = field.text.trim().toLocaleLowerCase()
+        return q.length === 0 ? apps : apps.filter(app => app.name.toLocaleLowerCase().includes(q))
+    }
+    readonly property var picked: current >= 0 && current < shown.length ? shown[current] : null
 
     title: qsTr("Open With")
     visible: path.length > 0
     onScrimClicked: close()
-    // A query that leaves fewer apps than the cursor was on picks the first.
-    onQueryChanged: current = 0
 
     function open(target, knownMime) {
         path = target
-        // What says it can open the type first, the default at the top, then
-        // everything else that takes a file, sorted so it can be found.
-        const supported = fileOps.appsFor(target, knownMime || "")
-        const preferred = supported.filter(app => app.isDefault === true)
-        const others = supported.filter(app => app.isDefault !== true)
-                             .sort((a, b) => a.name.localeCompare(b.name))
-        const ids = supported.map(app => app.id)
-        apps = preferred.concat(others, fileOps.allApps().filter(app => !ids.includes(app.id)))
-        query = ""
-        current = 0
+        apps = fileOps.allApps(target, knownMime || "")
         field.text = ""
+        current = 0
         field.forceActiveFocus()
     }
     function close() { path = "" }
@@ -61,8 +54,8 @@ FolioDialog {
 
     FolioText {
         Layout.fillWidth: true
+        horizontalAlignment: Text.AlignLeft
         text: dialog.path.slice(dialog.path.lastIndexOf("/") + 1)
-        textFormat: Text.PlainText
         color: theme.secondaryForeground
         elide: Text.ElideRight
     }
@@ -70,7 +63,8 @@ FolioDialog {
         id: field
         Layout.fillWidth: true
         placeholderText: qsTr("Search applications")
-        onTextChanged: dialog.query = text
+        // A query that leaves fewer apps than the cursor was on picks the first.
+        onTextChanged: dialog.current = 0
         onAccepted: dialog.choose()
         Keys.onDownPressed: dialog.moveSelection(1)
         Keys.onUpPressed: dialog.moveSelection(-1)
@@ -78,39 +72,40 @@ FolioDialog {
     ListView {
         id: list
         Layout.fillWidth: true
-        Layout.preferredHeight: dialog.shown.length === 0 ? 0 : Math.min(5, dialog.shown.length) * 34
+        Layout.preferredHeight: Math.min(5, dialog.shown.length) * dialog.rowHeight
+        visible: dialog.shown.length > 0
         clip: true
-        interactive: false
+        interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
+        highlightMoveDuration: 0
         model: dialog.shown
         currentIndex: dialog.current
-        // The wheel steps the list as the arrows do, rather than scrolling
-        // it away from the cursor.
-        WheelHandler {
-            onWheel: (event) => dialog.moveSelection(event.angleDelta.y > 0 ? -1 : 1)
-        }
+        ScrollBar.vertical: FolioScrollBar { }
         delegate: Rectangle {
             required property var modelData
             required property int index
             width: list.width
-            height: 34
+            height: dialog.rowHeight
             radius: Math.min(4, theme.radius)
             color: index === dialog.current ? Qt.alpha(theme.accent, 0.18) : "transparent"
             FolioText {
                 anchors.fill: parent
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
+                horizontalAlignment: Text.AlignLeft
                 verticalAlignment: Text.AlignVCenter
                 text: modelData.isDefault ? qsTr("%1 (default)").arg(modelData.name) : modelData.name
-                textFormat: Text.PlainText
-                color: theme.brightForeground
+                color: index === dialog.current ? theme.brightForeground : theme.foreground
                 elide: Text.ElideRight
             }
             // A click picks without taking the keyboard from the field, so
             // typing still narrows the list; a double click opens at once.
             MouseArea {
                 anchors.fill: parent
-                onClicked: dialog.current = index
+                onClicked: {
+                    dialog.current = index
+                    field.forceActiveFocus()
+                }
                 onDoubleClicked: {
                     dialog.current = index
                     dialog.choose()
@@ -125,17 +120,19 @@ FolioDialog {
         color: theme.secondaryForeground
         horizontalAlignment: Text.AlignHCenter
     }
-    RowLayout {
-        Layout.alignment: Qt.AlignRight
-        spacing: 10
+    actions: [
         PlainButton {
+            width: Math.min(implicitWidth, dialog.actionsWidth)
             text: qsTr("Cancel")
             onClicked: dialog.close()
-        }
+        },
         PlainButton {
+            width: Math.min(implicitWidth, dialog.actionsWidth)
             text: qsTr("Open")
             primary: true
+            enabled: dialog.picked !== null
+            opacity: enabled ? 1 : 0.45
             onClicked: dialog.choose()
         }
-    }
+    ]
 }
